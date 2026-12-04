@@ -1,0 +1,10 @@
+[package]
+name = "bevy-bombadil"
+version = "0.1.0"
+edition = "2024"
+authors = ["Holy Furries Studio"]
+description = "Bombadil-inspired property-based UI explorer and invariant checker for Bevy."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { version = "0.19", default-features = false, features = ["ui"] }
