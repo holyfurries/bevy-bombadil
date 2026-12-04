@@ -1,64 +1,46 @@
 # bevy-bombadil
 
-Bombadil-inspired property-based UI explorer and invariant checker for Bevy
-(`0.19`).
+Property-based testing for Bevy apps. Give the explorer a function that builds a fresh `App`, the actions a user can take, and a property that must hold after each update. It explores seeded sequences, then shortens failing sequences by replaying them against fresh apps. Properties can inspect any ECS state, not just UI components.
 
-## What it checks
+## Use it in your app
 
-- **Universal Bevy UI invariants (`invariants::check_all`):**
-  - `button_descendants_pass_focus_and_picking`: every `Node` descendant of a
-    `Button` has `FocusPolicy::Pass` and `Pickable::IGNORE`, preventing
-    click-swallowing text/icon bugs.
-  - `fullscreen_overlays_block_focus`: fullscreen `GlobalZIndex` modal backdrops
-    use `FocusPolicy::Block` so clicks cannot leak through to the world.
-- **Autonomous Explorer + Trace Shrinking (`Explorer`):**
-  - Discovers all visible, clickable `Button`s each step, executes seeded random
-    clicks (via `Interaction::Pressed`), ticks `app.update()`, and checks all
-    registered invariants.
-  - When a violation is found, delta-debugs the click sequence to a minimal
-    reproducible trace.
+Use **Bevy 0.20.1** in the application and this library so both use the same `App` and `World` types. With a local checkout, add a development dependency to the app's `Cargo.toml` (adjust the path for your workspace):
 
-## Usage
-
-```rust
-use bevy::prelude::*;
-use bevy_bombadil::{Explorer, invariants};
-
-let mut explorer = Explorer::new(42)
-    .with_invariant("button_descendants", invariants::button_descendants_pass_focus_and_picking)
-    .with_steps(30);
-
-explorer.run(|| {
-    let mut app = App::new();
-    app.add_plugins(MinimalPlugins);
-    // register your UI setup & update systems
-    app
-}).unwrap();
+```toml
+[dev-dependencies]
+bevy-bombadil = { path = "../bevy-bombadil" }
 ```
 
-## Run a seed campaign
-
-Use `campaign` with your app factory and action generator to explore consecutive
-seeds. This example tries seeds 42 through 73, with at most 100 exploration
-steps per seed. `build_menu_app` is your Bevy app with keyboard input and focus
-handling configured.
+In a Rust test, build the plugins and resources you want to exercise. Return the `App` **without calling `app.run()`**. The explorer drives `app.update()` itself and needs to rebuild the same initial state during shrinking. For example, given your own `build_app` and `check_selection` functions:
 
 ```rust
 use bevy_bombadil::{Action, Explorer, MenuKey};
 
-let explorer = Explorer::new(42).with_steps(100)
-    .with_invariant("menu activation", check_menu_activation);
-let report = explorer.checking(&[]).campaign(
-    32, "target/menu-traces", build_menu_app, |_, actions| {
-        actions.extend([MenuKey::Tab, MenuKey::Enter].map(|key| Action::KeyPress { key }));
-        Ok(())
-    },
-)?;
-assert!(report.violations.is_empty(), "saved failures: {:?}", report.violations);
+let explorer = Explorer::new(42).with_steps(64)
+    .with_invariant("selection stays in range", check_selection);
+let failure = explorer.run_with(build_app, |_, actions| {
+    actions.extend([MenuKey::Tab, MenuKey::Escape].map(|key| Action::KeyPress { key }));
+    Ok(())
+}).expect("inputs can be delivered");
+if let Some(failure) = failure { panic!("{failure}"); }
 ```
 
-Pass bounded response properties to `checking` to track pending deadlines in
-`report.pending` rather than counting them as passes. Each failing seed writes
-its shortened trace to `seed-<seed>.ron`. Use a fresh output directory for each
-CI run: existing traces are not overwritten. Load a saved `Counterexample` and
-call `reproduce` with the same app and properties to check it without a generator.
+[`examples/check_app.rs`](examples/check_app.rs) is the complete, runnable version: `cargo run --example check_app`. It drives an app's keyboard system and checks a resource with no renderer or UI nodes. Replace the example's setup with your own plugins and its property with a rule about your app.
+
+## Choose the input path
+
+| App behavior under test | API and requirements |
+| --- | --- |
+| Systems that read keyboard messages or `ButtonInput<KeyCode>` | `run_with` sends Tab, Enter, or Escape to the primary window through Bevy keyboard input. Include `InputPlugin` and a primary `Window`. Add focus dispatch/navigation plugins if your app relies on them. |
+| Pointer hit testing, overlays, and click observers | `run_pointer` tries supplied logical primary-window pixels. `run_pointer_with(build_app, button_centers)` discovers centers of laid-out `bevy::ui_widgets::Button`s. For custom clickable `Node`s, supply your own positions. This path needs UI layout, a camera, and Bevy picking. |
+| Systems that only consume a widget's pressed state | `run` directly sets the `Pressed` marker for one update. This fast headless path does **not** test hit delivery or fire `PointerClick`. |
+
+A generator sees the current world before each step. It should inspect, not mutate, the app: replay executes concrete inputs and never calls the generator. A wait advances one update, a key press two, and a coordinate click three. The checks in `invariants` are optional structural UI policies, not prerequisites for testing other Bevy systems.
+
+## Campaigns and reproduction
+
+For a bounded response such as “a request is acknowledged within 30 updates,” register a `ResponseWithin` via `explorer.checking(&properties)`. Deadlines count actual updates. A run that ends before the deadline is **pending**, not a timeout or a verified response.
+
+`checked.campaign(32, directory, build_app, generate)` runs 32 consecutive seeds starting at the explorer seed. The report separates passed seeds, pending obligations, and violations. Each failing seed writes a shortened `seed-<seed>.ron`. Choose a fresh directory for each CI run because traces are never overwritten.
+
+To reproduce a single failure, call `failure.save(path)`, then `Counterexample::load(path)` in another process. Use `checked.reproduce(build_app, &saved)` with the same properties and deterministic initial state. It distinguishes a matching violation, a different violation, and a trace with no violation. An error means an input could not be executed.

@@ -1,4 +1,5 @@
 use super::*;
+use bevy::ui_widgets::Button;
 use bevy::{
     camera::{ComputedCameraValues, RenderTargetInfo},
     prelude::*,
@@ -54,7 +55,7 @@ fn modal_app(leaky: bool) -> App {
     };
     app.world_mut()
         .spawn((Button, node.clone()))
-        .observe(|_: On<Pointer<Click>>, mut clicks: ResMut<Clicks>| clicks.button += 1);
+        .observe(|_: On<PointerClick>, mut clicks: ResMut<Clicks>| clicks.button += 1);
     let pickable = if leaky {
         Pickable::IGNORE
     } else {
@@ -63,9 +64,9 @@ fn modal_app(leaky: bool) -> App {
     app.world_mut()
         .spawn((node, GlobalZIndex(1), pickable))
         .observe(
-            |event: On<Pointer<Click>>, mut clicks: ResMut<Clicks>, mut commands: Commands| {
+            |event: On<PointerClick>, mut clicks: ResMut<Clicks>, mut commands: Commands| {
                 clicks.backdrop += 1;
-                commands.entity(event.entity).despawn();
+                commands.entity(event.event_target()).despawn();
             },
         );
     app
@@ -89,8 +90,8 @@ fn settings_app() -> App {
     };
     world
         .spawn((Button, Name::new("Open settings"), button.clone()))
-        .observe(move |click: On<Pointer<Click>>, mut commands: Commands| {
-            commands.entity(click.entity).despawn();
+        .observe(move |click: On<PointerClick>, mut commands: Commands| {
+            commands.entity(click.event_target()).despawn();
             commands
                 .spawn((
                     Button,
@@ -101,10 +102,10 @@ fn settings_app() -> App {
                     },
                 ))
                 .observe(
-                    |click: On<Pointer<Click>>,
+                    |click: On<PointerClick>,
                      mut clicks: ResMut<Clicks>,
                      mut commands: Commands| {
-                        commands.entity(click.entity).despawn();
+                        commands.entity(click.event_target()).despawn();
                         clicks.button += 1
                     },
                 );

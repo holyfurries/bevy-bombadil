@@ -12,6 +12,7 @@ use bevy::{
     prelude::*,
     window::PrimaryWindow,
 };
+use bevy::{ui::Pressed, ui_widgets::Button};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -40,6 +41,7 @@ impl Rng {
 /// Menu navigation keys supported by the keyboard driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MenuKey {
+    Escape,
     Tab,
     Enter,
 }
@@ -446,12 +448,10 @@ impl CheckedExplorer<'_> {
         let Some(entity) = target else {
             return self.update(trial, Phase::Tick, trace);
         };
-        press_button(trial.app.world_mut(), entity);
+        trial.app.world_mut().entity_mut(entity).insert(Pressed);
         self.update(trial, Phase::Press, trace)?;
-        if let Some(mut interaction) = trial.app.world_mut().get_mut::<Interaction>(entity)
-            && *interaction == Interaction::Pressed
-        {
-            *interaction = Interaction::None;
+        if let Ok(mut target) = trial.app.world_mut().get_entity_mut(entity) {
+            target.remove::<Pressed>();
         }
         self.update(trial, Phase::Release, trace)
     }
@@ -509,6 +509,7 @@ impl CheckedExplorer<'_> {
             .single(world)
             .map_err(|_| "expected one primary window")?;
         let (key_code, logical_key) = match key {
+            MenuKey::Escape => (KeyCode::Escape, Key::Escape),
             MenuKey::Tab => (KeyCode::Tab, Key::Tab),
             MenuKey::Enter => (KeyCode::Enter, Key::Enter),
         };
@@ -599,7 +600,7 @@ pub fn button_centers(world: &mut World, positions: &mut Vec<UVec2>) -> Result<(
         if !center.is_finite()
             || !center.cmpge(Vec2::ZERO).all()
             || !center.cmplt(viewport.size().as_vec2()).all()
-            || clip.is_some_and(|c| !c.clip.contains(center))
+            || clip.is_some_and(|c| !c.contains_point(center))
         {
             continue;
         }
@@ -660,10 +661,4 @@ fn button_label(world: &World, root: Entity) -> String {
         }
     }
     format!("{root:?}")
-}
-
-fn press_button(world: &mut World, entity: Entity) {
-    if let Some(mut interaction) = world.get_mut::<Interaction>(entity) {
-        *interaction = Interaction::Pressed;
-    }
 }

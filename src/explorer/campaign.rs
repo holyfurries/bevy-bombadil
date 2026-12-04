@@ -73,7 +73,7 @@ impl CheckedExplorer<'_> {
 mod tests {
     use super::*;
     use crate::{Counterexample, Explorer, Reproduction, ResponseWithin};
-    use bevy::prelude::*;
+    use bevy::{prelude::*, ui::Pressed, ui_widgets::Button};
 
     #[test]
     fn consecutive_seeds_report_distinct_verdicts_and_replay_saved_failures() {
@@ -87,11 +87,9 @@ mod tests {
             }
             app.add_systems(
                 Update,
-                |buttons: Query<(&Name, &Interaction)>, mut selection: ResMut<Selection>| {
-                    for (name, interaction) in &buttons {
-                        if *interaction == Interaction::Pressed {
-                            selection.0 = Some(name.to_string());
-                        }
+                |buttons: Query<&Name, With<Pressed>>, mut selection: ResMut<Selection>| {
+                    for name in &buttons {
+                        selection.0 = Some(name.to_string());
                     }
                 },
             );

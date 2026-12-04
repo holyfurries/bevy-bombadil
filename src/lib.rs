@@ -1,6 +1,6 @@
 //! Seeded, in-process tests for Bevy UI. Properties run after every update.
 //!
-//! [`Explorer::run`] sets `Interaction` directly to test button handlers without
+//! [`Explorer::run`] sets Bevy's `Pressed` marker directly to test button handlers without
 //! layout. To test which node receives a real picking event, use
 //! `explorer.run_pointer(build_app, &[UVec2::new(32, 32)])` instead. It explores
 //! waits and clicks at the supplied primary-window positions (logical pixels).
@@ -70,7 +70,11 @@ mod pointer_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::{prelude::*, ui::FocusPolicy};
+    use bevy::{
+        prelude::*,
+        ui::{FocusPolicy, Pressed},
+        ui_widgets::Button,
+    };
 
     #[derive(Component)]
     struct DangerButton;
@@ -87,12 +91,11 @@ mod tests {
         ));
     }
 
-    fn handle_counter(mut counter: ResMut<Counter>, q: Query<&Interaction, With<DangerButton>>) {
-        for &i in &q {
-            if i == Interaction::Pressed {
-                counter.0 += 1;
-            }
-        }
+    fn handle_counter(
+        mut counter: ResMut<Counter>,
+        q: Query<(), (With<Pressed>, With<DangerButton>)>,
+    ) {
+        counter.0 += q.iter().count() as u32;
     }
 
     #[test]
@@ -104,8 +107,8 @@ mod tests {
             app
         };
         let explorer = Explorer::new(7).with_invariant("save_pressed", |world| {
-            for (name, interaction) in world.query::<(&Name, &Interaction)>().iter(world) {
-                if name.as_str() == "Save" && *interaction == Interaction::Pressed {
+            for name in world.query_filtered::<&Name, With<Pressed>>().iter(world) {
+                if name.as_str() == "Save" {
                     return Err("save pressed".into());
                 }
             }
