@@ -4,6 +4,8 @@
 !Cargo.toml
 !Cargo.lock
 !README.md
+!/LICENSE-APACHE
+!/LICENSE-MIT
 !docs/usage.md
 !src/**
 !tests/**

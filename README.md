@@ -10,3 +10,5 @@ cargo run --example check_app
 ```
 
 See the [usage guide](docs/usage.md) to test your own app, run a seed campaign, or inspect a failure.
+
+Licensed under [Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
