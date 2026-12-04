@@ -153,13 +153,31 @@ impl Explorer {
         if positions.is_empty() {
             return Err("pointer exploration needs at least one probe".into());
         }
+        self.run_pointer_with(build_app, |_, candidates| {
+            candidates.extend_from_slice(positions);
+            Ok(())
+        })
+    }
+
+    /// Generate logical primary-window click positions from the current layout before each
+    /// step. An empty list means wait. Generators should inspect, not mutate, the app:
+    /// replay and shrinking consume the recorded inputs without calling the generator.
+    /// Pass [`button_centers`] for automatic discovery, or append game-specific probes.
+    pub fn run_pointer_with(
+        &self,
+        build_app: impl Fn() -> App,
+        mut generate: impl FnMut(&mut World, &mut Vec<UVec2>) -> Result<(), String>,
+    ) -> Result<Option<Counterexample>, String> {
         let mut app = build_app();
         let mut trace = Vec::new();
+        let mut positions = Vec::new();
         if let Err(failure) = self.update(&mut app, Phase::Startup, &trace) {
             return Ok(Some(failure));
         }
         let mut rng = Rng::new(self.seed);
         for _ in 0..self.steps {
+            positions.clear();
+            generate(app.world_mut(), &mut positions)?;
             let index = rng.below(positions.len() + 1);
             let result = if let Some(&position) = positions.get(index) {
                 trace.push(Action::PointerClick { position });
@@ -320,6 +338,62 @@ impl Explorer {
         }
         failure
     }
+}
+
+/// Offer integer logical-pixel centers of laid-out buttons on the primary window.
+/// Overlays may intercept these probes: only Bevy picking determines the recipient.
+/// Stable coordinate order keeps selection independent of ECS query order.
+pub fn button_centers(world: &mut World, positions: &mut Vec<UVec2>) -> Result<(), String> {
+    let window = world
+        .query_filtered::<Entity, (With<Window>, With<PrimaryWindow>)>()
+        .single(world)
+        .map_err(|_| "expected one primary window")?;
+    let primary = RenderTarget::default().normalize(Some(window));
+    let mut buttons = world.query_filtered::<(
+        &ComputedNode,
+        &UiGlobalTransform,
+        &InheritedVisibility,
+        &ComputedUiTargetCamera,
+        Option<&bevy::ui::CalculatedClip>,
+    ), With<Button>>();
+    let start = positions.len();
+    for (node, transform, visibility, target, clip) in buttons.iter(world) {
+        if !visibility.get() || node.is_empty() {
+            continue;
+        }
+        let Some(camera_entity) = target.get() else {
+            continue;
+        };
+        let Some(camera) = world.get::<Camera>(camera_entity) else {
+            continue;
+        };
+        if !camera.is_active
+            || world
+                .get::<RenderTarget>(camera_entity)
+                .and_then(|t| t.normalize(Some(window)))
+                != primary
+        {
+            continue;
+        }
+        let (Some(viewport), Some(scale)) = (
+            camera.physical_viewport_rect(),
+            camera.target_scaling_factor(),
+        ) else {
+            continue;
+        };
+        let center = transform.affine().translation;
+        if !center.is_finite()
+            || !center.cmpge(Vec2::ZERO).all()
+            || !center.cmplt(viewport.size().as_vec2()).all()
+            || clip.is_some_and(|c| !c.clip.contains(center))
+        {
+            continue;
+        }
+        let logical = ((viewport.min.as_vec2() + center) / scale).round();
+        positions.push(logical.as_uvec2());
+    }
+    positions[start..].sort_unstable_by_key(|p| (p.x, p.y));
+    Ok(())
 }
 
 fn visible_buttons(world: &mut World) -> Vec<(Entity, String)> {

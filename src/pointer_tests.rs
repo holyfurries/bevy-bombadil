@@ -10,7 +10,7 @@ struct Clicks {
     button: u32,
 }
 
-fn modal_app(leaky: bool) -> App {
+fn ui_app() -> App {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -41,6 +41,11 @@ fn modal_app(leaky: bool) -> App {
             ..default()
         },
     ));
+    app
+}
+
+fn modal_app(leaky: bool) -> App {
+    let mut app = ui_app();
     let node = Node {
         position_type: PositionType::Absolute,
         width: px(100),
@@ -64,6 +69,73 @@ fn modal_app(leaky: bool) -> App {
             },
         );
     app
+}
+
+#[test]
+fn discovers_settings_then_replays_without_discovery() {
+    fn settings_app() -> App {
+        let mut app = ui_app();
+        let world = app.world_mut();
+        let mut camera = world.query::<&mut Camera>().single_mut(world).unwrap();
+        camera.computed.target_info.as_mut().unwrap().scale_factor = 2.;
+        camera.viewport = Some(bevy::camera::Viewport {
+            physical_position: UVec2::new(8, 4),
+            physical_size: UVec2::splat(112),
+            ..default()
+        });
+        let button = Node {
+            position_type: PositionType::Absolute,
+            width: px(16),
+            height: px(16),
+            ..default()
+        };
+        world
+            .spawn((Button, Name::new("Open settings"), button.clone()))
+            .observe(move |click: On<Pointer<Click>>, mut commands: Commands| {
+                commands.entity(click.entity).despawn();
+                commands
+                    .spawn((
+                        Button,
+                        Name::new("Apply"),
+                        Node {
+                            left: px(32),
+                            ..button.clone()
+                        },
+                    ))
+                    .observe(|_: On<Pointer<Click>>, mut clicks: ResMut<Clicks>| {
+                        clicks.button += 1
+                    });
+            });
+        app
+    }
+    let explorer = Explorer::new(1).with_invariant("apply succeeds", |world| {
+        if world.resource::<Clicks>().button > 0 {
+            Err("apply failed".into())
+        } else {
+            Ok(())
+        }
+    });
+    let failure = explorer
+        .run_pointer_with(settings_app, button_centers)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        failure.trace,
+        [
+            Action::PointerClick {
+                position: UVec2::new(12, 10)
+            },
+            Action::PointerClick {
+                position: UVec2::new(44, 10)
+            }
+        ]
+    );
+    let replay = explorer
+        .replay(settings_app, &failure.trace)
+        .unwrap()
+        .unwrap();
+    assert_eq!(replay.message, failure.message);
+    assert_eq!(replay.phase, Phase::Release);
 }
 
 #[test]

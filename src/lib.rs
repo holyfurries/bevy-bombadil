@@ -4,6 +4,9 @@
 //! layout. To test which node receives a real picking event, use
 //! `explorer.run_pointer(build_app, &[UVec2::new(32, 32)])` instead. It explores
 //! waits and clicks at the supplied primary-window positions (logical pixels).
+//! For state-dependent discovery use `explorer.run_pointer_with(build_app, button_centers)`.
+//! A custom generator can call `button_centers(world, positions)?` and then append
+//! positions for non-button controls that are available in the current game state.
 //! Each coordinate click sends a mouse move, primary press and primary release
 //! through Bevy picking on separate updates. Replay uses the recorded coordinates,
 //! not entity names or the current center of a button. This exercises picking
@@ -20,7 +23,7 @@
 pub mod explorer;
 pub mod invariants;
 
-pub use explorer::{Action, Counterexample, Explorer, Phase};
+pub use explorer::{Action, Counterexample, Explorer, Phase, button_centers};
 
 #[cfg(test)]
 mod pointer_tests;
