@@ -1,8 +1,7 @@
 use bevy::prelude::*;
 use std::fmt;
 
-/// Deterministic splitmix64 PRNG so every exploration run and shrunk counterexample is 100%
-/// reproducible from its seed.
+/// SplitMix64 makes action selection deterministic for a given candidate order.
 #[derive(Clone, Copy, Debug)]
 struct Rng(u64);
 
@@ -27,7 +26,7 @@ impl Rng {
 /// A single UI action recorded in an exploration trace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Click the `index`-th visible button (labelled `label` for readable failure traces).
+    /// Click the button identified by `label`. The discovery index is diagnostic only.
     ClickButton { index: usize, label: String },
     /// Advance one frame without clicking.
     Tick,
@@ -42,10 +41,20 @@ impl fmt::Display for Action {
     }
 }
 
-/// Minimal counterexample returned when an invariant fails.
+/// Update after which a failure was observed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Phase {
+    Startup,
+    Press,
+    Release,
+    Tick,
+}
+
+/// Observed failure, shortened when replay confirms the same diagnostic.
 #[derive(Clone, Debug)]
 pub struct Counterexample {
     pub seed: u64,
+    pub phase: Phase,
     pub invariant: String,
     pub message: String,
     pub trace: Vec<Action>,
@@ -58,7 +67,7 @@ impl fmt::Display for Counterexample {
             "Invariant {:?} failed (seed {}): {}",
             self.invariant, self.seed, self.message
         )?;
-        writeln!(f, "Minimal trace ({} steps):", self.trace.len())?;
+        writeln!(f, "Trace ({} steps, {:?}):", self.trace.len(), self.phase)?;
         for (i, action) in self.trace.iter().enumerate() {
             writeln!(f, "  {}. {action}", i + 1)?;
         }
@@ -98,116 +107,115 @@ impl Explorer {
         self
     }
 
-    /// Run autonomous exploration starting from `build_app()`. If any invariant fails,
-    /// automatically shrinks the action trace to a minimal reproducible counterexample.
+    /// Explore ECS interactions, checking the initial update and every following update.
     pub fn run(&self, build_app: impl Fn() -> App) -> Result<(), Counterexample> {
         let mut app = build_app();
-        app.update();
-        if let Err((inv, msg)) = self.check_invariants(app.world_mut()) {
-            return Err(Counterexample {
-                seed: self.seed,
-                invariant: inv,
-                message: msg,
-                trace: Vec::new(),
-            });
-        }
-
+        let mut trace = Vec::new();
+        self.update(&mut app, Phase::Startup, &trace)?;
         let mut rng = Rng::new(self.seed);
-        let mut trace = Vec::with_capacity(self.steps);
-
         for _ in 0..self.steps {
-            let visible = visible_buttons(app.world_mut());
-            let action = if visible.is_empty() {
-                Action::Tick
-            } else {
-                let idx = rng.below(visible.len());
-                let (entity, label) = &visible[idx];
-                press_button(app.world_mut(), *entity);
-                Action::ClickButton {
-                    index: idx,
+            let buttons = visible_buttons(app.world_mut());
+            let index = rng.below(buttons.len() + 1);
+            let target = buttons.get(index);
+            trace.push(match target {
+                Some((_, label)) => Action::ClickButton {
+                    index,
                     label: label.clone(),
-                }
-            };
-            trace.push(action);
-            app.update();
-            // Release all buttons on the next frame so presses behave like real clicks.
-            release_buttons(app.world_mut());
-            app.update();
+                },
+                None => Action::Tick,
+            });
+            if let Err(failure) = self.step(&mut app, target.map(|b| b.0), &trace) {
+                return Err(self.shrink(&build_app, failure));
+            }
+        }
+        Ok(())
+    }
 
-            if let Err((inv, msg)) = self.check_invariants(app.world_mut()) {
-                let shrunk = self.shrink(&build_app, &trace, &inv);
+    fn update(&self, app: &mut App, phase: Phase, trace: &[Action]) -> Result<(), Counterexample> {
+        app.update();
+        for (name, check) in &self.invariants {
+            if let Err(message) = check(app.world_mut()) {
                 return Err(Counterexample {
                     seed: self.seed,
-                    invariant: inv,
-                    message: msg,
-                    trace: shrunk,
+                    phase,
+                    invariant: name.clone(),
+                    message,
+                    trace: trace.to_vec(),
                 });
             }
         }
-
         Ok(())
     }
 
-    fn check_invariants(&self, world: &mut World) -> Result<(), (String, String)> {
-        for (name, check) in &self.invariants {
-            if let Err(msg) = check(world) {
-                return Err((name.clone(), msg));
-            }
-        }
-        Ok(())
-    }
-
-    fn replay(&self, build_app: &impl Fn() -> App, trace: &[Action], target_inv: &str) -> bool {
-        let mut app = build_app();
-        app.update();
-        if self
-            .check_invariants(app.world_mut())
-            .is_err_and(|(inv, _)| inv == target_inv)
-        {
-            return true;
-        }
-        for action in trace {
-            match action {
-                Action::ClickButton { index, .. } => {
-                    let visible = visible_buttons(app.world_mut());
-                    if let Some((entity, _)) = visible.get(*index) {
-                        press_button(app.world_mut(), *entity);
-                    }
-                }
-                Action::Tick => {}
-            }
-            app.update();
-            release_buttons(app.world_mut());
-            app.update();
-            if self
-                .check_invariants(app.world_mut())
-                .is_err_and(|(inv, _)| inv == target_inv)
-            {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Greedy delta-debugging shrinker: drops redundant actions while preserving the failure.
-    fn shrink(
+    fn step(
         &self,
-        build_app: &impl Fn() -> App,
+        app: &mut App,
+        target: Option<Entity>,
         trace: &[Action],
-        target_inv: &str,
-    ) -> Vec<Action> {
-        let mut current = trace.to_vec();
+    ) -> Result<(), Counterexample> {
+        let Some(entity) = target else {
+            return self.update(app, Phase::Tick, trace);
+        };
+        press_button(app.world_mut(), entity);
+        self.update(app, Phase::Press, trace)?;
+        if let Some(mut interaction) = app.world_mut().get_mut::<Interaction>(entity)
+            && *interaction == Interaction::Pressed
+        {
+            *interaction = Interaction::None;
+        }
+        self.update(app, Phase::Release, trace)
+    }
+
+    /// Return the first violation, or None if the trace passes. Missing and ambiguous
+    /// labels are divergence errors. Give repeated buttons distinct Bevy Names.
+    pub fn replay(
+        &self,
+        build_app: impl Fn() -> App,
+        trace: &[Action],
+    ) -> Result<Option<Counterexample>, String> {
+        let mut app = build_app();
+        if let Err(failure) = self.update(&mut app, Phase::Startup, &[]) {
+            return Ok(Some(failure));
+        }
+        for (i, action) in trace.iter().enumerate() {
+            let target = match action {
+                Action::Tick => None,
+                Action::ClickButton { label, .. } => {
+                    let buttons = visible_buttons(app.world_mut());
+                    let mut matches = buttons.iter().filter(|b| &b.1 == label);
+                    let first = matches
+                        .next()
+                        .ok_or_else(|| format!("step {}: missing button {label:?}", i + 1))?;
+                    if matches.next().is_some() {
+                        return Err(format!("step {}: ambiguous button {label:?}", i + 1));
+                    }
+                    Some(first.0)
+                }
+            };
+            if let Err(failure) = self.step(&mut app, target, &trace[..=i]) {
+                return Ok(Some(failure));
+            }
+        }
+        Ok(None)
+    }
+
+    fn shrink(&self, build_app: &impl Fn() -> App, mut failure: Counterexample) -> Counterexample {
         let mut i = 0;
-        while i < current.len() {
-            let mut candidate = current.clone();
+        while i < failure.trace.len() {
+            let mut candidate = failure.trace.clone();
             candidate.remove(i);
-            if self.replay(build_app, &candidate, target_inv) {
-                current = candidate;
+            if let Ok(Some(observed)) = self.replay(build_app, &candidate)
+                && observed.invariant == failure.invariant
+                && observed.message == failure.message
+                && observed.phase == failure.phase
+            {
+                failure = observed;
+                i = 0;
             } else {
                 i += 1;
             }
         }
-        current
+        failure
     }
 }
 
@@ -244,6 +252,9 @@ fn is_hidden(world: &World, mut entity: Entity) -> bool {
 }
 
 fn button_label(world: &World, root: Entity) -> String {
+    if let Some(name) = world.get::<Name>(root) {
+        return name.as_str().to_owned();
+    }
     let mut stack = vec![root];
     while let Some(e) = stack.pop() {
         if let Some(text) = world.get::<Text>(e)
@@ -263,14 +274,5 @@ fn button_label(world: &World, root: Entity) -> String {
 fn press_button(world: &mut World, entity: Entity) {
     if let Some(mut interaction) = world.get_mut::<Interaction>(entity) {
         *interaction = Interaction::Pressed;
-    }
-}
-
-fn release_buttons(world: &mut World) {
-    let mut q = world.query::<&mut Interaction>();
-    for mut interaction in q.iter_mut(world) {
-        if *interaction == Interaction::Pressed {
-            *interaction = Interaction::None;
-        }
     }
 }

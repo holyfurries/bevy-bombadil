@@ -85,13 +85,12 @@ pub fn fullscreen_overlays_block_focus(world: &mut World) -> Result<(), String> 
 /// Checks that no visible `Button` is occluded by a later/higher-z sibling `Node` that does not
 /// pass picking (`Pickable::IGNORE`) and focus (`FocusPolicy::Pass`).
 ///
-/// Works in both full-layout apps (comparing `ComputedNode` + `UiGlobalTransform` rects) and
-/// headless `MinimalPlugins` apps (flagging later `PositionType::Absolute` full-width siblings
-/// sharing the same vertical anchor at `>=` z-index).
+/// Structural heuristic for headless apps: flags later full-width absolute siblings
+/// at the same vertical anchor and equal or higher local z-index. It does not
+/// inspect computed rectangles or establish whether a pointer can hit a button.
 pub fn no_occluded_buttons(world: &mut World) -> Result<(), String> {
     let mut violations = Vec::new();
 
-    // 1. Structural sibling-occlusion check (works even without UiPlugin layout).
     let parents: Vec<Entity> = world
         .query_filtered::<Entity, With<Children>>()
         .iter(world)
@@ -168,7 +167,7 @@ pub fn no_occluded_buttons(world: &mut World) -> Result<(), String> {
     }
 }
 
-/// Run all built-in universal Bevy UI invariants.
+/// Run all built-in structural UI policy checks.
 pub fn check_all(world: &mut World) -> Result<(), String> {
     button_descendants_pass_focus_and_picking(world)?;
     fullscreen_overlays_block_focus(world)?;

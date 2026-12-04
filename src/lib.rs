@@ -1,7 +1,21 @@
+//! Seeded, in-process tests for Bevy systems that consume `Interaction`.
+//!
+//! Each step either waits one update or sets a button to `Pressed` for one
+//! update and releases it for the next. Properties run after every update.
+//! This driver does not hit-test coordinates or dispatch pointer events.
+//!
+//! To reproduce a failure, call `explorer.replay(build_app, &failure.trace)`
+//! with the same initial world and deterministic systems. Give buttons stable,
+//! unique `Name`s. Otherwise replay uses their text, or an entity identifier
+//! for unlabeled buttons, which depends on deterministic entity allocation.
+//! Replay returns the first failure, `None` for a passing trace, or an error if
+//! a target is missing or ambiguous. Shrinking accepts a shorter trace only
+//! when the invariant name, diagnostic, and update phase still match.
+
 pub mod explorer;
 pub mod invariants;
 
-pub use explorer::{Action, Counterexample, Explorer};
+pub use explorer::{Action, Counterexample, Explorer, Phase};
 
 #[cfg(test)]
 mod tests {
@@ -32,6 +46,51 @@ mod tests {
     }
 
     #[test]
+    fn replay_targets_by_name_and_observes_the_press_frame() {
+        let build = || {
+            let mut app = App::new();
+            app.world_mut().spawn((Button, Name::new("Cancel")));
+            app.world_mut().spawn((Button, Name::new("Save")));
+            app
+        };
+        let explorer = Explorer::new(7).with_invariant("save_pressed", |world| {
+            for (name, interaction) in world.query::<(&Name, &Interaction)>().iter(world) {
+                if name.as_str() == "Save" && *interaction == Interaction::Pressed {
+                    return Err("save pressed".into());
+                }
+            }
+            Ok(())
+        });
+        let click = |label: &str| {
+            [Action::ClickButton {
+                index: 0,
+                label: label.into(),
+            }]
+        };
+        assert_eq!(
+            explorer
+                .replay(build, &click("Save"))
+                .unwrap()
+                .unwrap()
+                .phase,
+            Phase::Press
+        );
+        assert!(explorer.replay(build, &click("Missing")).is_err());
+        assert!(
+            explorer
+                .replay(
+                    || {
+                        let mut app = build();
+                        app.world_mut().spawn((Button, Name::new("Save")));
+                        app
+                    },
+                    &click("Save")
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
     fn explorer_finds_and_shrinks_counterexample() {
         let explorer = Explorer::new(1)
             .with_steps(10)
@@ -45,16 +104,26 @@ mod tests {
                 }
             });
 
+        let build_app = || {
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins);
+            app.init_resource::<Counter>();
+            app.add_systems(Startup, setup_counter_ui);
+            app.add_systems(Update, handle_counter);
+            app
+        };
+        // Seed 1 starts with a wait, which shrinking must remove.
         let err = explorer
-            .run(|| {
-                let mut app = App::new();
-                app.add_plugins(MinimalPlugins);
-                app.init_resource::<Counter>();
-                app.add_systems(Startup, setup_counter_ui);
-                app.add_systems(Update, handle_counter);
-                app
-            })
+            .run(build_app)
             .expect_err("explorer must catch counter >= 3");
+        assert!(
+            err.trace
+                .iter()
+                .all(|a| matches!(a, Action::ClickButton { .. }))
+        );
+        let repeated = explorer.replay(build_app, &err.trace).unwrap().unwrap();
+        assert_eq!(repeated.message, err.message);
+        assert_eq!(repeated.phase, Phase::Press);
 
         assert_eq!(err.invariant, "counter_below_3");
         assert_eq!(
