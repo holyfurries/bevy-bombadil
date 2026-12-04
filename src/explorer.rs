@@ -5,6 +5,7 @@ use bevy::{
     prelude::*,
     window::PrimaryWindow,
 };
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// SplitMix64 makes action selection deterministic for a given candidate order.
@@ -30,7 +31,8 @@ impl Rng {
 }
 
 /// A single UI action recorded in an exploration trace.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Action {
     /// Click the button identified by `label`. The discovery index is diagnostic only.
     ClickButton { index: usize, label: String },
@@ -53,7 +55,7 @@ impl fmt::Display for Action {
 }
 
 /// Update after which a failure was observed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Phase {
     Startup,
     Move,
@@ -63,7 +65,8 @@ pub enum Phase {
 }
 
 /// Observed failure, shortened when replay confirms the same diagnostic.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Counterexample {
     pub seed: u64,
     pub phase: Phase,
@@ -449,9 +452,7 @@ impl CheckedExplorer<'_> {
             let mut candidate = failure.trace.clone();
             candidate.remove(i);
             if let Ok(Verdict::Violated(observed)) = self.replay(build_app, &candidate)
-                && observed.invariant == failure.invariant
-                && observed.message == failure.message
-                && observed.phase == failure.phase
+                && observed.same_violation(&failure)
             {
                 failure = observed;
                 i = 0;

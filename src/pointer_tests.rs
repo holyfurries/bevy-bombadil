@@ -172,6 +172,25 @@ fn settings_response_deadline_counts_updates_and_resets_for_replay() {
         |w| w.resource::<Clicks>().button > 0,
         |w| w.resource::<Save>().confirmed,
     )];
+    // Re-enter this fixture in replay-only mode in a fresh test process.
+    const TRACE_PATH: &str = "BEVY_BOMBADIL_TEST_SETTINGS_TRACE";
+    if let Some(path) = std::env::var_os(TRACE_PATH) {
+        let saved = Counterexample::load(path).unwrap();
+        assert_eq!(
+            (saved.seed, saved.invariant.as_str()),
+            (1, "apply acknowledged")
+        );
+        let explorer = Explorer::new(saved.seed);
+        let checked = explorer.checking(&properties);
+        assert!(matches!(
+            checked.reproduce(|| build(false), &saved).unwrap(),
+            Reproduction::Reproduced
+        ));
+        assert!(
+            matches!(checked.reproduce(|| build(true), &saved).unwrap(), Reproduction::NoViolation { pending } if pending.is_empty())
+        );
+        return;
+    }
     let explorer = Explorer::new(1).with_steps(48);
     let checked = explorer.checking(&properties);
     let Verdict::Violated(failure) = checked
@@ -182,6 +201,23 @@ fn settings_response_deadline_counts_updates_and_resets_for_replay() {
     };
     assert_eq!(failure.invariant, "apply acknowledged");
     assert_eq!(failure.trace.len(), 32); // open, apply, thirty waits
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.ron");
+    failure.save(&path).unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "pointer_tests::settings_response_deadline_counts_updates_and_resets_for_replay",
+        ])
+        .env(TRACE_PATH, &path)
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && output.contains("1 passed"),
+        "{output}\n{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
     let prefix = &failure.trace[..31];
     assert!(
         matches!(checked.replay(|| build(false), prefix).unwrap(), Verdict::Pending(p) if p == [PendingResponse { property: "apply acknowledged".into(), updates_remaining: 1 }])

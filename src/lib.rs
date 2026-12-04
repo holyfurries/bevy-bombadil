@@ -20,6 +20,12 @@
 //! a target is missing or ambiguous. Shrinking accepts a shorter trace only
 //! when the invariant name, diagnostic, and update phase still match.
 //!
+//! To move a failure between processes, call `failure.save("settings.ron")`.
+//! Load it with `Counterexample::load("settings.ron")`, register the same properties
+//! and call `explorer.checking(&properties).reproduce(build_app, &failure)`.
+//! [`Reproduction`] distinguishes matching and different violations from a replay
+//! with no violation. A replay error means an input could not be executed.
+//!
 //! For bounded responses, use [`Explorer::checking`]. The checked drivers report
 //! [`Verdict::Pending`] if the trace ends before an outstanding deadline:
 //!
@@ -45,7 +51,9 @@
 pub mod explorer;
 pub mod invariants;
 pub mod temporal;
+pub mod trace;
 pub use temporal::{PendingResponse, ResponseWithin};
+pub use trace::Reproduction;
 
 pub use explorer::{
     Action, CheckedExplorer, Counterexample, Explorer, Phase, Verdict, button_centers,
