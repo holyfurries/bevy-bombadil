@@ -330,7 +330,7 @@ fn held_shift_reverses_tab_navigation() {
     use bevy::{
         input::{ButtonState, keyboard::Key},
         input_focus::{
-            InputDispatchPlugin, InputFocus,
+            InputDispatchPlugin,
             tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin},
         },
     };
@@ -353,7 +353,7 @@ fn held_shift_reverses_tab_navigation() {
         logical_key: Key::Shift,
         state,
     };
-    let report = Explorer::new(1).checking(&[]).inspect(
+    let report = Explorer::new(1).checking(&[]).inspect_keys(
         build,
         &[
             tab.clone(),
@@ -363,25 +363,22 @@ fn held_shift_reverses_tab_navigation() {
             shift(ButtonState::Released),
             tab,
         ],
-        &[Observation::new("focus", |w| {
-            w.resource::<InputFocus>()
-                .get()
-                .and_then(|id| w.get::<Name>(id))
-                .map_or("none", Name::as_str)
-                .to_owned()
-        })],
+        &[],
     );
     assert!(matches!(report.outcome, Ok(Verdict::Passed)));
-    assert!(
-        report
+    for (step, from, to) in [(4, "second", "first"), (6, "first", "second")] {
+        let line = report
             .timeline
-            .contains("4 KeyPress(Tab, Tab) Press | focus: second -> first")
-    );
-    assert!(
-        report
-            .timeline
-            .contains("6 KeyPress(Tab, Tab) Press | focus: first -> second")
-    );
+            .lines()
+            .find(|line| line.starts_with(&format!("{step} KeyPress(Tab, Tab) Press ")))
+            .unwrap();
+        assert!(
+            line.contains(&format!("focused key(Tab, Pressed) -> {from:?}")),
+            "{line}"
+        );
+        assert!(line.contains(&format!("focus after: {to:?}")), "{line}");
+        assert_eq!(line.matches("focused key(").count(), 1, "{line}");
+    }
 }
 
 #[test]
@@ -475,6 +472,39 @@ fn keyboard_menu_shrinks_to_tab_enter_and_reproduces_from_disk() {
         Reproduction::NoViolation { .. }
     ));
     assert!(settings_observed.get());
+    for (broken, command) in [(true, "Quit"), (false, "Settings")] {
+        let report = checked.inspect_keys(
+            || menu(broken),
+            &saved.trace,
+            &[Observation::new("command", |world| {
+                let activation = world.resource::<Activation>();
+                if activation.wrong_command {
+                    "Quit"
+                } else if activation.settings {
+                    "Settings"
+                } else {
+                    "none"
+                }
+            })],
+        );
+        let enter = report
+            .timeline
+            .lines()
+            .find(|line| line.starts_with("2 KeyPress(Enter, Enter) Press "))
+            .unwrap();
+        assert!(
+            enter.contains("focused key(Enter, Pressed) -> \"Settings\""),
+            "{enter}"
+        );
+        assert!(
+            enter.contains(&format!("command: none -> {command}")),
+            "{enter}"
+        );
+        assert!(matches!(
+            (broken, report.outcome),
+            (true, Ok(Verdict::Violated(_))) | (false, Ok(Verdict::Passed))
+        ));
+    }
 }
 
 #[test]

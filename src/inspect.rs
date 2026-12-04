@@ -2,10 +2,12 @@
 
 use crate::{Action, CheckedExplorer, Phase, Verdict};
 use bevy::{
-    input::ButtonState,
+    input::{ButtonState, keyboard::KeyboardInput},
+    input_focus::{FocusedInput, InputFocus},
     picking::pointer::PointerId,
     prelude::{
-        App, EntityEvent, Has, Name, On, PointerClick, Query, ResMut, Resource, Window, World,
+        App, Entity, EntityEvent, Has, Name, On, PointerClick, Query, ResMut, Resource, Window,
+        World,
     },
 };
 use std::fmt::{Display, Write};
@@ -53,6 +55,26 @@ impl CheckedExplorer<'_> {
         Inspection { timeline, outcome }
     }
 
+    /// Inspect original focused keyboard event targets and focus after each update.
+    /// Does not install focus dispatch: apps that poll key state still work as usual.
+    pub fn inspect_keys(
+        &self,
+        build_app: impl Fn() -> App,
+        trace: &[Action],
+        observations: &[Observation<'_>],
+    ) -> Inspection {
+        self.inspect(
+            || {
+                let mut app = build_app();
+                app.init_resource::<KeyDeliveries>()
+                    .add_observer(record_key);
+                app
+            },
+            trace,
+            observations,
+        )
+    }
+
     /// Inspect mouse `PointerClick` delivery as well as named observations. Capture
     /// the original target at dispatch, before deferred despawns. A click target
     /// is not evidence that the app handled the click.
@@ -88,14 +110,45 @@ fn record_click(
         return;
     }
     write!(deliveries.0, " | click({:?}) -> ", event.button).expect("writing to String");
-    match targets.get(target) {
-        Ok((Some(name), _)) => {
-            write!(deliveries.0, "{:?} ", name.as_str()).expect("writing to String")
-        }
-        Ok((None, true)) => deliveries.0.push_str("window "),
-        _ => (),
+    write_target(
+        &mut deliveries.0,
+        target,
+        targets.get(target).unwrap_or_default(),
+    );
+}
+
+#[derive(Default, Resource)]
+struct KeyDeliveries(String);
+
+fn record_key(
+    event: On<FocusedInput<KeyboardInput>>,
+    targets: Query<(Option<&Name>, Has<Window>)>,
+    mut deliveries: ResMut<KeyDeliveries>,
+) {
+    let target = event.original_event_target();
+    if event.event_target() != target {
+        return;
     }
-    write!(deliveries.0, "[{target:?}]").expect("writing to String");
+    write!(
+        deliveries.0,
+        " | focused key({:?}, {:?}) -> ",
+        event.input.key_code, event.input.state
+    )
+    .expect("writing to String");
+    write_target(
+        &mut deliveries.0,
+        target,
+        targets.get(target).unwrap_or_default(),
+    );
+}
+
+fn write_target(line: &mut String, entity: Entity, (name, window): (Option<&Name>, bool)) {
+    if let Some(name) = name {
+        write!(line, "{:?} ", name.as_str()).expect("writing to String");
+    } else if window {
+        line.push_str("window ");
+    }
+    write!(line, "[{entity:?}]").expect("writing to String");
 }
 
 pub(crate) struct Recorder<'a> {
@@ -153,6 +206,32 @@ impl Recorder<'_> {
             }
             deliveries.0.clear();
         }
+        if let Some(mut deliveries) = world.get_resource_mut::<KeyDeliveries>() {
+            if deliveries.0.is_empty()
+                && matches!(
+                    trace.last(),
+                    Some(Action::KeyPress { .. } | Action::KeyEdge { .. })
+                )
+            {
+                self.timeline.push_str(" | focused key: none observed");
+            } else {
+                self.timeline.push_str(&deliveries.0);
+            }
+            deliveries.0.clear();
+            self.timeline.push_str(" | focus after: ");
+            match world.get_resource::<InputFocus>().map(InputFocus::get) {
+                None => self.timeline.push_str("unavailable"),
+                Some(None) => self.timeline.push_str("none"),
+                Some(Some(entity)) => write_target(
+                    self.timeline,
+                    entity,
+                    (
+                        world.get::<Name>(entity),
+                        world.get::<Window>(entity).is_some(),
+                    ),
+                ),
+            }
+        }
         self.timeline.push('\n');
     }
 }
@@ -162,6 +241,36 @@ mod tests {
     use super::*;
     use crate::Explorer;
     use bevy::prelude::*;
+
+    #[test]
+    fn polling_a_key_does_not_require_a_focused_event() {
+        use bevy::input::{InputPlugin, keyboard::Key};
+        use bevy::window::WindowPlugin;
+        let trace = [Action::KeyPress {
+            key_code: KeyCode::Enter,
+            logical_key: Key::Enter,
+        }];
+        let report = Explorer::new(0).checking(&[]).inspect_keys(
+            || {
+                let mut app = App::new();
+                app.add_plugins((MinimalPlugins, InputPlugin, WindowPlugin::default()));
+                app
+            },
+            &trace,
+            &[Observation::new("held", |world| {
+                world
+                    .resource::<ButtonInput<KeyCode>>()
+                    .pressed(KeyCode::Enter)
+            })],
+        );
+        assert!(matches!(report.outcome, Ok(Verdict::Passed)));
+        assert!(report.timeline.contains(
+            "Press | held: false -> true | focused key: none observed | focus after: unavailable"
+        ));
+        assert!(report.timeline.contains(
+            "Release | held: true -> false | focused key: none observed | focus after: unavailable"
+        ));
+    }
 
     #[test]
     fn timeline_keeps_the_failing_update_and_the_prefix_before_divergence() {
