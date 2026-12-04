@@ -1,6 +1,7 @@
 *
 !*/
 !.gitignore
+!/.github/workflows/check.yml
 !Cargo.toml
 !Cargo.lock
 !README.md
