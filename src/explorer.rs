@@ -1,3 +1,6 @@
+mod campaign;
+pub use campaign::{CampaignReport, SavedViolation};
+
 use crate::temporal::{Monitor, PendingResponse, ResponseWithin};
 use bevy::{
     camera::RenderTarget,
@@ -139,7 +142,9 @@ impl Explorer {
     /// Add bounded response properties without changing the snapshot-only API.
     pub fn checking<'a>(&'a self, properties: &'a [ResponseWithin]) -> CheckedExplorer<'a> {
         CheckedExplorer {
-            explorer: self,
+            seed: self.seed,
+            steps: self.steps,
+            invariants: &self.invariants,
             properties,
         }
     }
@@ -212,7 +217,9 @@ impl Verdict {
 }
 
 pub struct CheckedExplorer<'a> {
-    explorer: &'a Explorer,
+    seed: u64,
+    steps: usize,
+    invariants: &'a [(String, InvariantFn)],
     properties: &'a [ResponseWithin],
 }
 
@@ -255,8 +262,8 @@ impl CheckedExplorer<'_> {
         if let Err(failure) = self.update(&mut trial, Phase::Startup, &trace) {
             return Verdict::Violated(failure);
         }
-        let mut rng = Rng::new(self.explorer.seed);
-        for _ in 0..self.explorer.steps {
+        let mut rng = Rng::new(self.seed);
+        for _ in 0..self.steps {
             let buttons = visible_buttons(trial.app.world_mut());
             let index = rng.below(buttons.len() + 1);
             let target = buttons.get(index);
@@ -326,8 +333,8 @@ impl CheckedExplorer<'_> {
         if let Err(failure) = self.update(&mut trial, Phase::Startup, &trace) {
             return Ok(Verdict::Violated(failure));
         }
-        let mut rng = Rng::new(self.explorer.seed);
-        for _ in 0..self.explorer.steps {
+        let mut rng = Rng::new(self.seed);
+        for _ in 0..self.steps {
             candidates.clear();
             generate(trial.app.world_mut(), &mut candidates)?;
             candidates.push(Action::Tick);
@@ -405,10 +412,10 @@ impl CheckedExplorer<'_> {
         trace: &[Action],
     ) -> Result<(), Counterexample> {
         trial.app.update();
-        for (name, check) in &self.explorer.invariants {
+        for (name, check) in self.invariants {
             if let Err(message) = check(trial.app.world_mut()) {
                 return Err(Counterexample {
-                    seed: self.explorer.seed,
+                    seed: self.seed,
                     phase,
                     invariant: name.clone(),
                     message,
@@ -419,7 +426,7 @@ impl CheckedExplorer<'_> {
         for (property, monitor) in self.properties.iter().zip(&mut trial.monitors) {
             if let Err(message) = monitor.observe(property, trial.app.world()) {
                 return Err(Counterexample {
-                    seed: self.explorer.seed,
+                    seed: self.seed,
                     phase,
                     invariant: property.name.clone(),
                     message,
