@@ -1,3 +1,4 @@
+use crate::temporal::{Monitor, PendingResponse, ResponseWithin};
 use bevy::{
     camera::RenderTarget,
     picking::pointer::{Location, PointerAction, PointerId, PointerInput, PointerLocation},
@@ -118,14 +119,117 @@ impl Explorer {
         self
     }
 
-    /// Explore ECS interactions, checking the initial update and every following update.
+    /// Add bounded response properties without changing the snapshot-only API.
+    pub fn checking<'a>(&'a self, properties: &'a [ResponseWithin]) -> CheckedExplorer<'a> {
+        CheckedExplorer {
+            explorer: self,
+            properties,
+        }
+    }
+
     pub fn run(&self, build_app: impl Fn() -> App) -> Result<(), Counterexample> {
-        let mut app = build_app();
+        match self.checking(&[]).run(build_app) {
+            Verdict::Violated(failure) => Err(failure),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn run_pointer(
+        &self,
+        build_app: impl Fn() -> App,
+        positions: &[UVec2],
+    ) -> Result<Option<Counterexample>, String> {
+        self.checking(&[])
+            .run_pointer(build_app, positions)
+            .map(Verdict::violation)
+    }
+
+    pub fn run_pointer_with(
+        &self,
+        build_app: impl Fn() -> App,
+        generate: impl FnMut(&mut World, &mut Vec<UVec2>) -> Result<(), String>,
+    ) -> Result<Option<Counterexample>, String> {
+        self.checking(&[])
+            .run_pointer_with(build_app, generate)
+            .map(Verdict::violation)
+    }
+
+    pub fn replay(
+        &self,
+        build_app: impl Fn() -> App,
+        trace: &[Action],
+    ) -> Result<Option<Counterexample>, String> {
+        self.checking(&[])
+            .replay(build_app, trace)
+            .map(Verdict::violation)
+    }
+}
+
+/// Result for the observed prefix. Passed does not predict future behavior.
+#[derive(Debug)]
+pub enum Verdict {
+    Passed,
+    Pending(Vec<PendingResponse>),
+    Violated(Counterexample),
+}
+
+impl Verdict {
+    fn violation(self) -> Option<Counterexample> {
+        if let Self::Violated(failure) = self {
+            Some(failure)
+        } else {
+            None
+        }
+    }
+}
+
+pub struct CheckedExplorer<'a> {
+    explorer: &'a Explorer,
+    properties: &'a [ResponseWithin],
+}
+
+struct Trial {
+    app: App,
+    monitors: Vec<Monitor>,
+}
+
+impl CheckedExplorer<'_> {
+    fn trial(&self, app: App) -> Trial {
+        Trial {
+            app,
+            monitors: vec![Monitor::default(); self.properties.len()],
+        }
+    }
+
+    fn finish(&self, trial: &Trial) -> Verdict {
+        let pending: Vec<_> = self
+            .properties
+            .iter()
+            .zip(&trial.monitors)
+            .filter_map(|(property, monitor)| {
+                Some(PendingResponse {
+                    property: property.name.clone(),
+                    updates_remaining: monitor.remaining?,
+                })
+            })
+            .collect();
+        if pending.is_empty() {
+            Verdict::Passed
+        } else {
+            Verdict::Pending(pending)
+        }
+    }
+
+    /// Explore ECS interactions, checking the initial update and every following update.
+    pub fn run(&self, build_app: impl Fn() -> App) -> Verdict {
+        let mut trial = self.trial(build_app());
         let mut trace = Vec::new();
-        self.update(&mut app, Phase::Startup, &trace)?;
-        let mut rng = Rng::new(self.seed);
-        for _ in 0..self.steps {
-            let buttons = visible_buttons(app.world_mut());
+        if let Err(failure) = self.update(&mut trial, Phase::Startup, &trace) {
+            return Verdict::Violated(failure);
+        }
+        let mut rng = Rng::new(self.explorer.seed);
+        for _ in 0..self.explorer.steps {
+            let buttons = visible_buttons(trial.app.world_mut());
             let index = rng.below(buttons.len() + 1);
             let target = buttons.get(index);
             trace.push(match target {
@@ -135,11 +239,11 @@ impl Explorer {
                 },
                 None => Action::Tick,
             });
-            if let Err(failure) = self.step(&mut app, target.map(|b| b.0), &trace) {
-                return Err(self.shrink(&build_app, failure));
+            if let Err(failure) = self.step(&mut trial, target.map(|b| b.0), &trace) {
+                return Verdict::Violated(self.shrink(&build_app, failure));
             }
         }
-        Ok(())
+        self.finish(&trial)
     }
 
     /// Explore fixed logical-pixel probes and waits using Bevy's picking pipeline.
@@ -149,7 +253,7 @@ impl Explorer {
         &self,
         build_app: impl Fn() -> App,
         positions: &[UVec2],
-    ) -> Result<Option<Counterexample>, String> {
+    ) -> Result<Verdict, String> {
         if positions.is_empty() {
             return Err("pointer exploration needs at least one probe".into());
         }
@@ -167,44 +271,49 @@ impl Explorer {
         &self,
         build_app: impl Fn() -> App,
         mut generate: impl FnMut(&mut World, &mut Vec<UVec2>) -> Result<(), String>,
-    ) -> Result<Option<Counterexample>, String> {
-        let mut app = build_app();
+    ) -> Result<Verdict, String> {
+        let mut trial = self.trial(build_app());
         let mut trace = Vec::new();
         let mut positions = Vec::new();
-        if let Err(failure) = self.update(&mut app, Phase::Startup, &trace) {
-            return Ok(Some(failure));
+        if let Err(failure) = self.update(&mut trial, Phase::Startup, &trace) {
+            return Ok(Verdict::Violated(failure));
         }
-        let mut rng = Rng::new(self.seed);
-        for _ in 0..self.steps {
+        let mut rng = Rng::new(self.explorer.seed);
+        for _ in 0..self.explorer.steps {
             positions.clear();
-            generate(app.world_mut(), &mut positions)?;
+            generate(trial.app.world_mut(), &mut positions)?;
             let index = rng.below(positions.len() + 1);
             let result = if let Some(&position) = positions.get(index) {
                 trace.push(Action::PointerClick { position });
-                self.pointer_click(&mut app, position, &trace)?
+                self.pointer_click(&mut trial, position, &trace)?
             } else {
                 trace.push(Action::Tick);
-                self.update(&mut app, Phase::Tick, &trace).err()
+                self.update(&mut trial, Phase::Tick, &trace).err()
             };
             if let Some(failure) = result {
-                return Ok(Some(self.shrink(&build_app, failure)));
+                return Ok(Verdict::Violated(self.shrink(&build_app, failure)));
             }
         }
-        Ok(None)
+        Ok(self.finish(&trial))
     }
 
     fn pointer_click(
         &self,
-        app: &mut App,
+        trial: &mut Trial,
         position: UVec2,
         trace: &[Action],
     ) -> Result<Option<Counterexample>, String> {
-        if !app.is_plugin_added::<bevy::ui::picking_backend::UiPickingPlugin>()
-            || !app.world().contains_resource::<Messages<PointerInput>>()
+        if !trial
+            .app
+            .is_plugin_added::<bevy::ui::picking_backend::UiPickingPlugin>()
+            || !trial
+                .app
+                .world()
+                .contains_resource::<Messages<PointerInput>>()
         {
             return Err("pointer driver requires Bevy UI picking".into());
         }
-        let world = app.world_mut();
+        let world = trial.app.world_mut();
         let window = world
             .query_filtered::<Entity, (With<Window>, With<PrimaryWindow>)>()
             .single(world)
@@ -234,26 +343,42 @@ impl Explorer {
                 PointerAction::Release(PointerButton::Primary),
             ),
         ] {
-            app.world_mut().write_message(PointerInput::new(
+            trial.app.world_mut().write_message(PointerInput::new(
                 PointerId::Mouse,
                 location.clone(),
                 action,
             ));
-            if let Err(failure) = self.update(app, phase, trace) {
+            if let Err(failure) = self.update(trial, phase, trace) {
                 return Ok(Some(failure));
             }
         }
         Ok(None)
     }
 
-    fn update(&self, app: &mut App, phase: Phase, trace: &[Action]) -> Result<(), Counterexample> {
-        app.update();
-        for (name, check) in &self.invariants {
-            if let Err(message) = check(app.world_mut()) {
+    fn update(
+        &self,
+        trial: &mut Trial,
+        phase: Phase,
+        trace: &[Action],
+    ) -> Result<(), Counterexample> {
+        trial.app.update();
+        for (name, check) in &self.explorer.invariants {
+            if let Err(message) = check(trial.app.world_mut()) {
                 return Err(Counterexample {
-                    seed: self.seed,
+                    seed: self.explorer.seed,
                     phase,
                     invariant: name.clone(),
+                    message,
+                    trace: trace.to_vec(),
+                });
+            }
+        }
+        for (property, monitor) in self.properties.iter().zip(&mut trial.monitors) {
+            if let Err(message) = monitor.observe(property, trial.app.world()) {
+                return Err(Counterexample {
+                    seed: self.explorer.seed,
+                    phase,
+                    invariant: property.name.clone(),
                     message,
                     trace: trace.to_vec(),
                 });
@@ -264,45 +389,43 @@ impl Explorer {
 
     fn step(
         &self,
-        app: &mut App,
+        trial: &mut Trial,
         target: Option<Entity>,
         trace: &[Action],
     ) -> Result<(), Counterexample> {
         let Some(entity) = target else {
-            return self.update(app, Phase::Tick, trace);
+            return self.update(trial, Phase::Tick, trace);
         };
-        press_button(app.world_mut(), entity);
-        self.update(app, Phase::Press, trace)?;
-        if let Some(mut interaction) = app.world_mut().get_mut::<Interaction>(entity)
+        press_button(trial.app.world_mut(), entity);
+        self.update(trial, Phase::Press, trace)?;
+        if let Some(mut interaction) = trial.app.world_mut().get_mut::<Interaction>(entity)
             && *interaction == Interaction::Pressed
         {
             *interaction = Interaction::None;
         }
-        self.update(app, Phase::Release, trace)
+        self.update(trial, Phase::Release, trace)
     }
 
-    /// Return the first violation, or None if the trace passes. Missing and ambiguous
+    /// Report the first violation or the verdict at the end of the trace. Missing and ambiguous
     /// labels are divergence errors. Give repeated buttons distinct Bevy Names.
-    pub fn replay(
-        &self,
-        build_app: impl Fn() -> App,
-        trace: &[Action],
-    ) -> Result<Option<Counterexample>, String> {
-        let mut app = build_app();
-        if let Err(failure) = self.update(&mut app, Phase::Startup, &[]) {
-            return Ok(Some(failure));
+    pub fn replay(&self, build_app: impl Fn() -> App, trace: &[Action]) -> Result<Verdict, String> {
+        let mut trial = self.trial(build_app());
+        if let Err(failure) = self.update(&mut trial, Phase::Startup, &[]) {
+            return Ok(Verdict::Violated(failure));
         }
         for (i, action) in trace.iter().enumerate() {
             let target = match action {
                 Action::PointerClick { position } => {
-                    if let Some(failure) = self.pointer_click(&mut app, *position, &trace[..=i])? {
-                        return Ok(Some(failure));
+                    if let Some(failure) =
+                        self.pointer_click(&mut trial, *position, &trace[..=i])?
+                    {
+                        return Ok(Verdict::Violated(failure));
                     }
                     continue;
                 }
                 Action::Tick => None,
                 Action::ClickButton { label, .. } => {
-                    let buttons = visible_buttons(app.world_mut());
+                    let buttons = visible_buttons(trial.app.world_mut());
                     let mut matches = buttons.iter().filter(|b| &b.1 == label);
                     let first = matches
                         .next()
@@ -313,11 +436,11 @@ impl Explorer {
                     Some(first.0)
                 }
             };
-            if let Err(failure) = self.step(&mut app, target, &trace[..=i]) {
-                return Ok(Some(failure));
+            if let Err(failure) = self.step(&mut trial, target, &trace[..=i]) {
+                return Ok(Verdict::Violated(failure));
             }
         }
-        Ok(None)
+        Ok(self.finish(&trial))
     }
 
     fn shrink(&self, build_app: &impl Fn() -> App, mut failure: Counterexample) -> Counterexample {
@@ -325,7 +448,7 @@ impl Explorer {
         while i < failure.trace.len() {
             let mut candidate = failure.trace.clone();
             candidate.remove(i);
-            if let Ok(Some(observed)) = self.replay(build_app, &candidate)
+            if let Ok(Verdict::Violated(observed)) = self.replay(build_app, &candidate)
                 && observed.invariant == failure.invariant
                 && observed.message == failure.message
                 && observed.phase == failure.phase

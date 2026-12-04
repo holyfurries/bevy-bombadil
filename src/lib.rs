@@ -19,11 +19,37 @@
 //! Replay returns the first failure, `None` for a passing trace, or an error if
 //! a target is missing or ambiguous. Shrinking accepts a shorter trace only
 //! when the invariant name, diagnostic, and update phase still match.
+//!
+//! For bounded responses, use [`Explorer::checking`]. The checked drivers report
+//! [`Verdict::Pending`] if the trace ends before an outstanding deadline:
+//!
+//! ```
+//! use bevy::prelude::*;
+//! use bevy_bombadil::{Explorer, ResponseWithin, Verdict};
+//!
+//! #[derive(Resource, Default)]
+//! struct Save { requested: bool, acknowledged: bool }
+//!
+//! let properties = [ResponseWithin::new("acknowledge save", 30,
+//!     |world| world.resource::<Save>().requested,
+//!     |world| world.resource::<Save>().acknowledged,
+//! )];
+//! let verdict = Explorer::new(1).with_steps(29).checking(&properties).run(|| {
+//!     let mut app = App::new();
+//!     app.insert_resource(Save { requested: true, acknowledged: false });
+//!     app
+//! });
+//! assert!(matches!(verdict, Verdict::Pending(p) if p[0].updates_remaining == 1));
+//! ```
 
 pub mod explorer;
 pub mod invariants;
+pub mod temporal;
+pub use temporal::{PendingResponse, ResponseWithin};
 
-pub use explorer::{Action, Counterexample, Explorer, Phase, button_centers};
+pub use explorer::{
+    Action, CheckedExplorer, Counterexample, Explorer, Phase, Verdict, button_centers,
+};
 
 #[cfg(test)]
 mod pointer_tests;

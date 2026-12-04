@@ -71,43 +71,49 @@ fn modal_app(leaky: bool) -> App {
     app
 }
 
+fn settings_app() -> App {
+    let mut app = ui_app();
+    let world = app.world_mut();
+    let mut camera = world.query::<&mut Camera>().single_mut(world).unwrap();
+    camera.computed.target_info.as_mut().unwrap().scale_factor = 2.;
+    camera.viewport = Some(bevy::camera::Viewport {
+        physical_position: UVec2::new(8, 4),
+        physical_size: UVec2::splat(112),
+        ..default()
+    });
+    let button = Node {
+        position_type: PositionType::Absolute,
+        width: px(16),
+        height: px(16),
+        ..default()
+    };
+    world
+        .spawn((Button, Name::new("Open settings"), button.clone()))
+        .observe(move |click: On<Pointer<Click>>, mut commands: Commands| {
+            commands.entity(click.entity).despawn();
+            commands
+                .spawn((
+                    Button,
+                    Name::new("Apply"),
+                    Node {
+                        left: px(32),
+                        ..button.clone()
+                    },
+                ))
+                .observe(
+                    |click: On<Pointer<Click>>,
+                     mut clicks: ResMut<Clicks>,
+                     mut commands: Commands| {
+                        commands.entity(click.entity).despawn();
+                        clicks.button += 1
+                    },
+                );
+        });
+    app
+}
+
 #[test]
 fn discovers_settings_then_replays_without_discovery() {
-    fn settings_app() -> App {
-        let mut app = ui_app();
-        let world = app.world_mut();
-        let mut camera = world.query::<&mut Camera>().single_mut(world).unwrap();
-        camera.computed.target_info.as_mut().unwrap().scale_factor = 2.;
-        camera.viewport = Some(bevy::camera::Viewport {
-            physical_position: UVec2::new(8, 4),
-            physical_size: UVec2::splat(112),
-            ..default()
-        });
-        let button = Node {
-            position_type: PositionType::Absolute,
-            width: px(16),
-            height: px(16),
-            ..default()
-        };
-        world
-            .spawn((Button, Name::new("Open settings"), button.clone()))
-            .observe(move |click: On<Pointer<Click>>, mut commands: Commands| {
-                commands.entity(click.entity).despawn();
-                commands
-                    .spawn((
-                        Button,
-                        Name::new("Apply"),
-                        Node {
-                            left: px(32),
-                            ..button.clone()
-                        },
-                    ))
-                    .observe(|_: On<Pointer<Click>>, mut clicks: ResMut<Clicks>| {
-                        clicks.button += 1
-                    });
-            });
-        app
-    }
     let explorer = Explorer::new(1).with_invariant("apply succeeds", |world| {
         if world.resource::<Clicks>().button > 0 {
             Err("apply failed".into())
@@ -136,6 +142,68 @@ fn discovers_settings_then_replays_without_discovery() {
         .unwrap();
     assert_eq!(replay.message, failure.message);
     assert_eq!(replay.phase, Phase::Release);
+}
+
+#[test]
+fn settings_response_deadline_counts_updates_and_resets_for_replay() {
+    #[derive(Default, Resource)]
+    struct Save {
+        age: Option<u32>,
+        confirmed: bool,
+    }
+
+    let build = |respond: bool| {
+        let mut app = settings_app();
+        app.init_resource::<Save>().add_systems(
+            Last,
+            move |clicks: Res<Clicks>, mut save: ResMut<Save>| {
+                if clicks.button != 0 {
+                    let age = save.age.map_or(0, |n| n + 1);
+                    save.age = Some(age);
+                    save.confirmed = respond && age >= 30;
+                }
+            },
+        );
+        app
+    };
+    let properties = [ResponseWithin::new(
+        "apply acknowledged",
+        30,
+        |w| w.resource::<Clicks>().button > 0,
+        |w| w.resource::<Save>().confirmed,
+    )];
+    let explorer = Explorer::new(1).with_steps(48);
+    let checked = explorer.checking(&properties);
+    let Verdict::Violated(failure) = checked
+        .run_pointer_with(|| build(false), button_centers)
+        .unwrap()
+    else {
+        panic!("stuck save must time out")
+    };
+    assert_eq!(failure.invariant, "apply acknowledged");
+    assert_eq!(failure.trace.len(), 32); // open, apply, thirty waits
+    let prefix = &failure.trace[..31];
+    assert!(
+        matches!(checked.replay(|| build(false), prefix).unwrap(), Verdict::Pending(p) if p == [PendingResponse { property: "apply acknowledged".into(), updates_remaining: 1 }])
+    );
+    assert!(
+        matches!(checked.replay(|| build(false), &failure.trace).unwrap(), Verdict::Violated(replay) if replay.message == failure.message && replay.phase == Phase::Tick)
+    );
+    // Ten coordinate clicks also advance thirty updates, even with no button there.
+    let mut trace = failure.trace[..2].to_vec();
+    trace.extend(vec![
+        Action::PointerClick {
+            position: UVec2::ZERO
+        };
+        10
+    ]);
+    assert!(matches!(
+        checked.replay(|| build(true), &trace).unwrap(),
+        Verdict::Passed
+    ));
+    assert!(
+        matches!(checked.replay(|| build(false), &trace).unwrap(), Verdict::Violated(replay) if replay.phase == Phase::Release)
+    );
 }
 
 #[test]
