@@ -1,15 +1,22 @@
 # bevy-bombadil
 
-Bombadil-inspired property-based UI explorer and invariant checker for Bevy (`0.19`).
+Bombadil-inspired property-based UI explorer and invariant checker for Bevy
+(`0.19`).
 
 ## What it checks
 
 - **Universal Bevy UI invariants (`invariants::check_all`):**
-  - `button_descendants_pass_focus_and_picking`: every `Node` descendant of a `Button` has `FocusPolicy::Pass` and `Pickable::IGNORE`, preventing click-swallowing text/icon bugs.
-  - `fullscreen_overlays_block_focus`: fullscreen `GlobalZIndex` modal backdrops use `FocusPolicy::Block` so clicks cannot leak through to the world.
+  - `button_descendants_pass_focus_and_picking`: every `Node` descendant of a
+    `Button` has `FocusPolicy::Pass` and `Pickable::IGNORE`, preventing
+    click-swallowing text/icon bugs.
+  - `fullscreen_overlays_block_focus`: fullscreen `GlobalZIndex` modal backdrops
+    use `FocusPolicy::Block` so clicks cannot leak through to the world.
 - **Autonomous Explorer + Trace Shrinking (`Explorer`):**
-  - Discovers all visible, clickable `Button`s each step, executes seeded random clicks (via `Interaction::Pressed`), ticks `app.update()`, and checks all registered invariants.
-  - When a violation is found, delta-debugs the click sequence to a minimal reproducible trace.
+  - Discovers all visible, clickable `Button`s each step, executes seeded random
+    clicks (via `Interaction::Pressed`), ticks `app.update()`, and checks all
+    registered invariants.
+  - When a violation is found, delta-debugs the click sequence to a minimal
+    reproducible trace.
 
 ## Usage
 
