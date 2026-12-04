@@ -114,6 +114,148 @@ fn settings_app() -> App {
 }
 
 #[test]
+fn secondary_mouse_drag_replays_through_window_input_and_picking() {
+    use bevy::input::ButtonState;
+    #[derive(Resource, Default)]
+    struct Drag {
+        moved: Vec2,
+        ended: Option<Vec2>,
+    }
+    let build = || {
+        let mut app = ui_app();
+        app.init_resource::<Drag>();
+        app.world_mut()
+            .spawn(Node {
+                width: px(40),
+                height: px(40),
+                ..default()
+            })
+            .observe(|e: On<PointerDrag>, mut drag: ResMut<Drag>| {
+                assert_eq!(e.button, PointerButton::Secondary);
+                drag.moved += e.delta;
+            })
+            .observe(|e: On<PointerDragEnd>, mut drag: ResMut<Drag>| {
+                drag.ended = Some(e.distance);
+            });
+        app
+    };
+    let explorer = Explorer::new(0).with_invariant("drag distance", |world| {
+        let drag = world.resource::<Drag>();
+        if let Some(distance) = drag.ended {
+            assert_eq!(drag.moved, distance);
+            return Err(format!("ended at {distance}"));
+        }
+        Ok(())
+    });
+    let edge = |state| Action::MouseEdge {
+        button: MouseButton::Right,
+        state,
+    };
+    let at = |x| Action::MouseMove {
+        position: UVec2::new(x, 10),
+    };
+    let trace = [
+        at(10),
+        edge(ButtonState::Pressed),
+        Action::Tick,
+        at(25),
+        at(65),
+        edge(ButtonState::Released),
+    ];
+    let checked = explorer.checking(&[]);
+    let report = checked.inspect(
+        build,
+        &trace,
+        &[Observation::new("held", |w| {
+            w.resource::<ButtonInput<MouseButton>>()
+                .pressed(MouseButton::Right)
+        })],
+    );
+    let changes: Vec<_> = report
+        .timeline
+        .lines()
+        .filter_map(|s| s.split_once(" | ").map(|(_, v)| v))
+        .collect();
+    assert_eq!(
+        changes,
+        ["held: false", "held: false -> true", "held: true -> false"]
+    );
+    let Ok(Verdict::Violated(failure)) = report.outcome else {
+        panic!("missing drag end")
+    };
+    assert_eq!(failure.phase, Phase::Release);
+    assert_eq!(failure.message, format!("ended at {}", Vec2::new(55., 0.)));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("drag.ron");
+    failure.save(&path).unwrap();
+    assert!(matches!(
+        checked
+            .reproduce(build, &Counterexample::load(path).unwrap())
+            .unwrap(),
+        Reproduction::Reproduced
+    ));
+}
+
+#[test]
+fn held_shift_reverses_tab_navigation() {
+    use bevy::{
+        input::{ButtonState, keyboard::Key},
+        input_focus::{
+            InputDispatchPlugin, InputFocus,
+            tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin},
+        },
+    };
+    let build = || {
+        let mut app = ui_app();
+        app.add_plugins((InputDispatchPlugin, TabNavigationPlugin));
+        let group = app.world_mut().spawn(TabGroup::new(0)).id();
+        for (i, name) in ["first", "second", "third"].into_iter().enumerate() {
+            app.world_mut()
+                .spawn((Button, Name::new(name), TabIndex(i as i32), ChildOf(group)));
+        }
+        app
+    };
+    let tab = Action::KeyPress {
+        key_code: KeyCode::Tab,
+        logical_key: Key::Tab,
+    };
+    let shift = |state| Action::KeyEdge {
+        key_code: KeyCode::ShiftLeft,
+        logical_key: Key::Shift,
+        state,
+    };
+    let report = Explorer::new(1).checking(&[]).inspect(
+        build,
+        &[
+            tab.clone(),
+            tab.clone(),
+            shift(ButtonState::Pressed),
+            tab.clone(),
+            shift(ButtonState::Released),
+            tab,
+        ],
+        &[Observation::new("focus", |w| {
+            w.resource::<InputFocus>()
+                .get()
+                .and_then(|id| w.get::<Name>(id))
+                .map_or("none", Name::as_str)
+                .to_owned()
+        })],
+    );
+    assert!(matches!(report.outcome, Ok(Verdict::Passed)));
+    assert!(
+        report
+            .timeline
+            .contains("4 KeyPress(Tab, Tab) Press | focus: second -> first")
+    );
+    assert!(
+        report
+            .timeline
+            .contains("6 KeyPress(Tab, Tab) Press | focus: first -> second")
+    );
+}
+
+#[test]
 fn keyboard_menu_shrinks_to_tab_enter_and_reproduces_from_disk() {
     use bevy::{
         input::{

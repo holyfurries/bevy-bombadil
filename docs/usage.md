@@ -15,11 +15,31 @@ The [headless example](../examples/check_app.rs) drives a keyboard system and ch
 
 ## Choose how to deliver input
 
-Use `run_with` for keyboard or mixed inputs. A key press records the physical `KeyCode` and logical `Key`, then sends a press and release to the primary window. Include `InputPlugin` and a primary `Window`. If the app routes input by focus, include its focus plugins too. The driver does not synthesize chords, repeats, or text composition.
+Use `run_with` for keyboard or mixed inputs. A key press records the physical `KeyCode` and logical `Key`, then sends a press and release to the primary window. Include `InputPlugin` and a primary `Window`. If the app routes input by focus, include its focus plugins too. Use separate key transitions for chords. The driver does not synthesize repeats or text composition.
 
 To test what receives a click, use `run_pointer` with positions in logical primary-window pixels, or `run_pointer_with(build_app, button_centers)` to discover laid-out `bevy::ui_widgets::Button`s. Custom clickable nodes can supply their own probes. Both paths use Bevy layout, a camera, and picking.
 
 If a system only reads `Pressed`, `run` can set that marker directly without layout. It does not test hit delivery or fire `PointerClick`.
+
+### Hold a key or drag the mouse
+
+`KeyEdge` and `MouseEdge` accept Bevy's `ButtonState::Pressed` or `Released`. Each edge advances one update. A pressed key or button stays held through waits and other inputs until released. For three movement updates, press Right, wait twice, then release. For Shift+Tab, press Shift, tap Tab with `KeyPress`, then release Shift.
+
+For a drag, move to the starting point, press a button, move while held, then release:
+
+```rust
+use bevy::{input::ButtonState, prelude::{MouseButton, UVec2}};
+use bevy_bombadil::Action;
+
+let drag = [
+    Action::MouseMove { position: UVec2::new(10, 10) },
+    Action::MouseEdge { button: MouseButton::Left, state: ButtonState::Pressed },
+    Action::MouseMove { position: UVec2::new(65, 10) },
+    Action::MouseEdge { button: MouseButton::Left, state: ButtonState::Released },
+];
+```
+
+`MouseMove` updates the primary window cursor in logical pixels. Mouse edges reach `ButtonInput<MouseButton>` and, when enabled, Bevy picking. Cursor movement does not synthesize raw relative `MouseMotion`. Generators should consult `ButtonInput::pressed` before offering an edge: pressing an already held input or releasing one that is up is an execution error, including during replay.
 
 ## Run a campaign
 

@@ -1,20 +1,19 @@
 mod calibration;
 pub use calibration::{ReplayChecks, ReplayCounts};
 mod campaign;
+mod input;
 pub use campaign::{CampaignReport, SavedViolation};
+use input::Input;
 
 use crate::temporal::{Monitor, PendingResponse, ResponseWithin};
 use bevy::{
     camera::RenderTarget,
-    picking::pointer::{Location, PointerAction, PointerId, PointerInput, PointerLocation},
+    picking::pointer::{PointerId, PointerInput},
     prelude::*,
     window::PrimaryWindow,
 };
 use bevy::{ui::Pressed, ui_widgets::Button};
-use bevy_input::{
-    ButtonState,
-    keyboard::{Key, KeyboardInput},
-};
+use bevy_input::{ButtonState, keyboard::Key};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -50,7 +49,20 @@ pub enum Action {
     PointerClick { position: UVec2 },
     /// Primary-window key press and release, each followed by one update.
     KeyPress { key_code: KeyCode, logical_key: Key },
-    /// Advance one frame without clicking.
+    /// One physical/logical key transition. State persists across subsequent updates.
+    KeyEdge {
+        key_code: KeyCode,
+        logical_key: Key,
+        state: ButtonState,
+    },
+    /// Move the cursor to logical primary-window pixels, without changing held buttons.
+    MouseMove { position: UVec2 },
+    /// One button transition at the current cursor position.
+    MouseEdge {
+        button: MouseButton,
+        state: ButtonState,
+    },
+    /// Advance one frame without changing device state.
     Tick,
 }
 
@@ -65,6 +77,13 @@ impl fmt::Display for Action {
                 key_code,
                 logical_key,
             } => write!(f, "KeyPress({key_code:?}, {logical_key:?})"),
+            Self::KeyEdge {
+                key_code,
+                logical_key,
+                state,
+            } => write!(f, "KeyEdge({key_code:?}, {logical_key:?}, {state:?})"),
+            Self::MouseMove { position } => write!(f, "MouseMove({}, {})", position.x, position.y),
+            Self::MouseEdge { button, state } => write!(f, "MouseEdge({button:?}, {state:?})"),
             Self::Tick => write!(f, "Tick"),
         }
     }
@@ -382,46 +401,24 @@ impl CheckedExplorer<'_> {
         {
             return Err("pointer driver requires Bevy UI picking".into());
         }
-        let world = trial.app.world_mut();
-        let window = world
-            .query_filtered::<Entity, (With<Window>, With<PrimaryWindow>)>()
-            .single(world)
-            .map_err(|_| "expected one primary window")?;
-        let target = RenderTarget::default()
-            .normalize(Some(window))
-            .ok_or("cannot resolve primary window")?;
-        let location = Location {
-            target,
-            position: position.as_vec2(),
-        };
-        let previous = world
-            .query::<(&PointerId, &PointerLocation)>()
-            .iter(world)
-            .find(|(id, _)| **id == PointerId::Mouse)
-            .ok_or("missing Bevy mouse pointer")?
-            .1
-            .location();
-        let delta = previous
-            .filter(|p| p.target == location.target)
-            .map_or(Vec2::ZERO, |p| location.position - p.position);
-        for (phase, action) in [
-            (Phase::Move, PointerAction::Move { delta }),
-            (Phase::Press, PointerAction::Press(PointerButton::Primary)),
-            (
-                Phase::Release,
-                PointerAction::Release(PointerButton::Primary),
-            ),
-        ] {
-            trial.app.world_mut().write_message(PointerInput::new(
-                PointerId::Mouse,
-                location.clone(),
-                action,
-            ));
-            if let Err(failure) = self.update(trial, phase, trace) {
-                return Ok(Some(failure));
-            }
+        if !trial
+            .app
+            .world_mut()
+            .query::<&PointerId>()
+            .iter(trial.app.world())
+            .any(|id| *id == PointerId::Mouse)
+        {
+            return Err("missing Bevy mouse pointer".into());
         }
-        Ok(None)
+        self.inputs(
+            trial,
+            trace,
+            [
+                Input::Move(position),
+                Input::Button(MouseButton::Left, ButtonState::Pressed),
+                Input::Button(MouseButton::Left, ButtonState::Released),
+            ],
+        )
     }
 
     fn update(
@@ -512,7 +509,23 @@ impl CheckedExplorer<'_> {
             Action::KeyPress {
                 key_code,
                 logical_key,
-            } => self.key_press(trial, *key_code, logical_key, trace),
+            } => self.inputs(
+                trial,
+                trace,
+                [
+                    Input::Key(*key_code, logical_key, ButtonState::Pressed),
+                    Input::Key(*key_code, logical_key, ButtonState::Released),
+                ],
+            ),
+            Action::KeyEdge {
+                key_code,
+                logical_key,
+                state,
+            } => self.inputs(trial, trace, [Input::Key(*key_code, logical_key, *state)]),
+            Action::MouseMove { position } => self.inputs(trial, trace, [Input::Move(*position)]),
+            Action::MouseEdge { button, state } => {
+                self.inputs(trial, trace, [Input::Button(*button, *state)])
+            }
             Action::Tick => Ok(self.update(trial, Phase::Tick, trace).err()),
             Action::ClickButton { label, .. } => {
                 let buttons = visible_buttons(trial.app.world_mut());
@@ -528,33 +541,16 @@ impl CheckedExplorer<'_> {
         }
     }
 
-    fn key_press(
+    fn inputs<const N: usize>(
         &self,
         trial: &mut Trial,
-        key_code: KeyCode,
-        logical_key: &Key,
         trace: &[Action],
+        inputs: [Input<'_>; N],
     ) -> Result<Option<Counterexample>, String> {
-        let world = trial.app.world_mut();
-        if !world.contains_resource::<Messages<KeyboardInput>>() {
-            return Err("keyboard driver requires KeyboardInput messages".into());
-        }
-        let window = world
-            .query_filtered::<Entity, (With<Window>, With<PrimaryWindow>)>()
-            .single(world)
-            .map_err(|_| "expected one primary window")?;
-        for (phase, state) in [
-            (Phase::Press, ButtonState::Pressed),
-            (Phase::Release, ButtonState::Released),
-        ] {
-            trial.app.world_mut().write_message(KeyboardInput {
-                key_code,
-                logical_key: logical_key.clone(),
-                state,
-                repeat: false,
-                text: None,
-                window,
-            });
+        for input in inputs {
+            let phase = input
+                .send(trial.app.world_mut())
+                .map_err(|error| format!("step {}: {error}", trace.len()))?;
             if let Err(failure) = self.update(trial, phase, trace) {
                 return Ok(Some(failure));
             }

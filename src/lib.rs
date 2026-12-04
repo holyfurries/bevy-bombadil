@@ -10,12 +10,14 @@
 //! Each coordinate click sends a mouse move, primary press and primary release
 //! through Bevy picking on separate updates. Replay uses the recorded coordinates,
 //! not entity names or the current center of a button. This exercises picking
-//! observers, not OS input or Bevy's separate `ButtonInput<MouseButton>` path.
+//! observers and Bevy's `ButtonInput<MouseButton>` state without driving OS input.
 //!
 //! For keyboard or mixed inputs use [`Explorer::run_with`]. For example, a menu
 //! generator can append `Action::KeyPress { key_code: KeyCode::Tab, logical_key: Key::Tab }`.
 //! Each sends a Bevy `KeyboardInput`
-//! press and release on consecutive updates. The app owns focus and activation.
+//! press and release on consecutive updates. For overlapping holds or drags, use
+//! `KeyEdge`, `MouseMove`, and `MouseEdge`: each advances one update. The app
+//! owns focus and activation.
 //!
 //! To reproduce a failure, call `explorer.replay(build_app, &failure.trace)`
 //! with the same initial world and deterministic systems. Give buttons stable,
