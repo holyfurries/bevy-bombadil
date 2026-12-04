@@ -12,6 +12,11 @@
 //! not entity names or the current center of a button. This exercises picking
 //! observers, not OS input or Bevy's separate `ButtonInput<MouseButton>` path.
 //!
+//! For keyboard or mixed inputs use [`Explorer::run_with`]. For example, a menu
+//! generator can append `Action::KeyPress { key: MenuKey::Tab }` and
+//! `Action::KeyPress { key: MenuKey::Enter }`. Each sends a Bevy `KeyboardInput`
+//! press and release on consecutive updates. The app owns focus and activation.
+//!
 //! To reproduce a failure, call `explorer.replay(build_app, &failure.trace)`
 //! with the same initial world and deterministic systems. Give buttons stable,
 //! unique `Name`s. Otherwise replay uses their text, or an entity identifier
@@ -56,7 +61,7 @@ pub use temporal::{PendingResponse, ResponseWithin};
 pub use trace::Reproduction;
 
 pub use explorer::{
-    Action, CheckedExplorer, Counterexample, Explorer, Phase, Verdict, button_centers,
+    Action, CheckedExplorer, Counterexample, Explorer, MenuKey, Phase, Verdict, button_centers,
 };
 
 #[cfg(test)]

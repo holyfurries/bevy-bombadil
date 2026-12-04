@@ -1,6 +1,10 @@
 use crate::temporal::{Monitor, PendingResponse, ResponseWithin};
 use bevy::{
     camera::RenderTarget,
+    input::{
+        ButtonState,
+        keyboard::{Key, KeyboardInput},
+    },
     picking::pointer::{Location, PointerAction, PointerId, PointerInput, PointerLocation},
     prelude::*,
     window::PrimaryWindow,
@@ -30,6 +34,13 @@ impl Rng {
     }
 }
 
+/// Menu navigation keys supported by the keyboard driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MenuKey {
+    Tab,
+    Enter,
+}
+
 /// A single UI action recorded in an exploration trace.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,6 +49,8 @@ pub enum Action {
     ClickButton { index: usize, label: String },
     /// Move, press, then release the primary mouse button at logical primary-window pixels.
     PointerClick { position: UVec2 },
+    /// Primary-window key press and release, each followed by one update.
+    KeyPress { key: MenuKey },
     /// Advance one frame without clicking.
     Tick,
 }
@@ -49,6 +62,7 @@ impl fmt::Display for Action {
             Self::PointerClick { position } => {
                 write!(f, "PointerClick({}, {})", position.x, position.y)
             }
+            Self::KeyPress { key } => write!(f, "KeyPress({key:?})"),
             Self::Tick => write!(f, "Tick"),
         }
     }
@@ -154,6 +168,17 @@ impl Explorer {
     ) -> Result<Option<Counterexample>, String> {
         self.checking(&[])
             .run_pointer_with(build_app, generate)
+            .map(Verdict::violation)
+    }
+
+    /// Generate executable actions from the current world. Waiting is always eligible.
+    pub fn run_with(
+        &self,
+        build_app: impl Fn() -> App,
+        generate: impl FnMut(&mut World, &mut Vec<Action>) -> Result<(), String>,
+    ) -> Result<Option<Counterexample>, String> {
+        self.checking(&[])
+            .run_with(build_app, generate)
             .map(Verdict::violation)
     }
 
@@ -275,25 +300,40 @@ impl CheckedExplorer<'_> {
         build_app: impl Fn() -> App,
         mut generate: impl FnMut(&mut World, &mut Vec<UVec2>) -> Result<(), String>,
     ) -> Result<Verdict, String> {
+        let mut positions = Vec::new();
+        self.run_with(build_app, |world, actions| {
+            positions.clear();
+            generate(world, &mut positions)?;
+            actions.extend(
+                positions
+                    .iter()
+                    .map(|&position| Action::PointerClick { position }),
+            );
+            Ok(())
+        })
+    }
+
+    /// Choose a generated action or wait. Replay executes the selected concrete input,
+    /// never the generator. Generators should inspect, not change, the world.
+    pub fn run_with(
+        &self,
+        build_app: impl Fn() -> App,
+        mut generate: impl FnMut(&mut World, &mut Vec<Action>) -> Result<(), String>,
+    ) -> Result<Verdict, String> {
         let mut trial = self.trial(build_app());
         let mut trace = Vec::new();
-        let mut positions = Vec::new();
+        let mut candidates = Vec::new();
         if let Err(failure) = self.update(&mut trial, Phase::Startup, &trace) {
             return Ok(Verdict::Violated(failure));
         }
         let mut rng = Rng::new(self.explorer.seed);
         for _ in 0..self.explorer.steps {
-            positions.clear();
-            generate(trial.app.world_mut(), &mut positions)?;
-            let index = rng.below(positions.len() + 1);
-            let result = if let Some(&position) = positions.get(index) {
-                trace.push(Action::PointerClick { position });
-                self.pointer_click(&mut trial, position, &trace)?
-            } else {
-                trace.push(Action::Tick);
-                self.update(&mut trial, Phase::Tick, &trace).err()
-            };
-            if let Some(failure) = result {
+            candidates.clear();
+            generate(trial.app.world_mut(), &mut candidates)?;
+            candidates.push(Action::Tick);
+            let index = rng.below(candidates.len());
+            trace.push(candidates.swap_remove(index));
+            if let Some(failure) = self.execute(&mut trial, &trace)? {
                 return Ok(Verdict::Violated(self.shrink(&build_app, failure)));
             }
         }
@@ -416,51 +456,94 @@ impl CheckedExplorer<'_> {
         if let Err(failure) = self.update(&mut trial, Phase::Startup, &[]) {
             return Ok(Verdict::Violated(failure));
         }
-        for (i, action) in trace.iter().enumerate() {
-            let target = match action {
-                Action::PointerClick { position } => {
-                    if let Some(failure) =
-                        self.pointer_click(&mut trial, *position, &trace[..=i])?
-                    {
-                        return Ok(Verdict::Violated(failure));
-                    }
-                    continue;
-                }
-                Action::Tick => None,
-                Action::ClickButton { label, .. } => {
-                    let buttons = visible_buttons(trial.app.world_mut());
-                    let mut matches = buttons.iter().filter(|b| &b.1 == label);
-                    let first = matches
-                        .next()
-                        .ok_or_else(|| format!("step {}: missing button {label:?}", i + 1))?;
-                    if matches.next().is_some() {
-                        return Err(format!("step {}: ambiguous button {label:?}", i + 1));
-                    }
-                    Some(first.0)
-                }
-            };
-            if let Err(failure) = self.step(&mut trial, target, &trace[..=i]) {
+        for i in 0..trace.len() {
+            if let Some(failure) = self.execute(&mut trial, &trace[..=i])? {
                 return Ok(Verdict::Violated(failure));
             }
         }
         Ok(self.finish(&trial))
     }
 
-    fn shrink(&self, build_app: &impl Fn() -> App, mut failure: Counterexample) -> Counterexample {
-        let mut i = 0;
-        while i < failure.trace.len() {
-            let mut candidate = failure.trace.clone();
-            candidate.remove(i);
-            if let Ok(Verdict::Violated(observed)) = self.replay(build_app, &candidate)
-                && observed.same_violation(&failure)
-            {
-                failure = observed;
-                i = 0;
-            } else {
-                i += 1;
+    fn execute(
+        &self,
+        trial: &mut Trial,
+        trace: &[Action],
+    ) -> Result<Option<Counterexample>, String> {
+        match trace.last().expect("execute requires a current action") {
+            Action::PointerClick { position } => self.pointer_click(trial, *position, trace),
+            Action::KeyPress { key } => self.key_press(trial, *key, trace),
+            Action::Tick => Ok(self.update(trial, Phase::Tick, trace).err()),
+            Action::ClickButton { label, .. } => {
+                let buttons = visible_buttons(trial.app.world_mut());
+                let mut matches = buttons.iter().filter(|b| &b.1 == label);
+                let first = matches
+                    .next()
+                    .ok_or_else(|| format!("step {}: missing button {label:?}", trace.len()))?;
+                if matches.next().is_some() {
+                    return Err(format!("step {}: ambiguous button {label:?}", trace.len()));
+                }
+                Ok(self.step(trial, Some(first.0), trace).err())
             }
         }
-        failure
+    }
+
+    fn key_press(
+        &self,
+        trial: &mut Trial,
+        key: MenuKey,
+        trace: &[Action],
+    ) -> Result<Option<Counterexample>, String> {
+        let world = trial.app.world_mut();
+        if !world.contains_resource::<Messages<KeyboardInput>>() {
+            return Err("keyboard driver requires KeyboardInput messages".into());
+        }
+        let window = world
+            .query_filtered::<Entity, (With<Window>, With<PrimaryWindow>)>()
+            .single(world)
+            .map_err(|_| "expected one primary window")?;
+        let (key_code, logical_key) = match key {
+            MenuKey::Tab => (KeyCode::Tab, Key::Tab),
+            MenuKey::Enter => (KeyCode::Enter, Key::Enter),
+        };
+        for (phase, state) in [
+            (Phase::Press, ButtonState::Pressed),
+            (Phase::Release, ButtonState::Released),
+        ] {
+            trial.app.world_mut().write_message(KeyboardInput {
+                key_code,
+                logical_key: logical_key.clone(),
+                state,
+                repeat: false,
+                text: None,
+                window,
+            });
+            if let Err(failure) = self.update(trial, phase, trace) {
+                return Ok(Some(failure));
+            }
+        }
+        Ok(None)
+    }
+
+    fn shrink(&self, build_app: &impl Fn() -> App, mut failure: Counterexample) -> Counterexample {
+        // A full focus cycle can be redundant even when removing one Tab isn't.
+        'shorten: loop {
+            let mut width = failure.trace.len().next_power_of_two();
+            while width > 0 {
+                for start in (0..failure.trace.len()).step_by(width) {
+                    let end = (start + width).min(failure.trace.len());
+                    let mut candidate = failure.trace.clone();
+                    candidate.drain(start..end);
+                    if let Ok(Verdict::Violated(observed)) = self.replay(build_app, &candidate)
+                        && observed.same_violation(&failure)
+                    {
+                        failure = observed;
+                        continue 'shorten;
+                    }
+                }
+                width /= 2;
+            }
+            return failure;
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-//! Portable failure artifacts. A V1 RON file contains the discovery seed, concrete
+//! Portable failure artifacts. A versioned RON file contains the discovery seed, concrete
 //! actions and expected first failure. Supply the app and its properties separately.
 
 use crate::{CheckedExplorer, Counterexample, PendingResponse, Verdict};
@@ -16,6 +16,7 @@ const MAX_TRACE_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Serialize, Deserialize)]
 enum TraceFile<T> {
     V1(T),
+    V2(T),
 }
 
 impl Counterexample {
@@ -25,13 +26,23 @@ impl Counterexample {
             && self.phase == other.phase
     }
 
+    fn requires_v2(&self) -> bool {
+        self.trace
+            .iter()
+            .any(|action| matches!(action, crate::Action::KeyPress { .. }))
+    }
+
     /// Publish a complete trace without overwriting an existing artifact. The parent
     /// directory must exist. Both reading and writing support files up to 8 MiB.
     pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref();
-        let data =
-            ron::ser::to_string_pretty(&TraceFile::V1(self), ron::ser::PrettyConfig::default())
-                .map_err(io::Error::other)?;
+        let artifact = if self.requires_v2() {
+            TraceFile::V2(self)
+        } else {
+            TraceFile::V1(self)
+        };
+        let data = ron::ser::to_string_pretty(&artifact, ron::ser::PrettyConfig::default())
+            .map_err(io::Error::other)?;
         if data.len() > MAX_TRACE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -48,7 +59,7 @@ impl Counterexample {
         Ok(())
     }
 
-    /// Load a V1 failure. Unknown versions and malformed or oversized files are rejected.
+    /// Load a V1 or V2 failure. Unknown versions and malformed or oversized files are rejected.
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let mut data = Vec::new();
         File::open(path)?
@@ -60,9 +71,15 @@ impl Counterexample {
                 "trace exceeds 8 MiB",
             ));
         }
-        let TraceFile::V1(failure) = ron::de::from_bytes(&data)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        Ok(failure)
+        match ron::de::from_bytes::<TraceFile<Self>>(&data)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+        {
+            TraceFile::V1(failure) if failure.requires_v2() => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "keyboard input requires a V2 trace",
+            )),
+            TraceFile::V1(failure) | TraceFile::V2(failure) => Ok(failure),
+        }
     }
 }
 
@@ -131,7 +148,7 @@ mod tests {
         assert!(
             matches!(explorer.checking(&[]).reproduce(App::new, &expected).unwrap(), Reproduction::DifferentViolation(actual) if actual.invariant == "other")
         );
-        std::fs::write(&path, v1.replace("V1", "V2")).unwrap();
+        std::fs::write(&path, v1.replace("V1", "V3")).unwrap();
         assert_eq!(
             Counterexample::load(&path).unwrap_err().kind(),
             io::ErrorKind::InvalidData

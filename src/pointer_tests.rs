@@ -113,6 +113,91 @@ fn settings_app() -> App {
 }
 
 #[test]
+fn keyboard_menu_shrinks_to_tab_enter_and_reproduces_from_disk() {
+    use bevy::{
+        input::{ButtonState, keyboard::KeyboardInput},
+        input_focus::{
+            FocusedInput, InputDispatchPlugin,
+            tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin},
+        },
+    };
+    #[derive(Resource, Default)]
+    struct Activation {
+        settings: bool,
+        wrong_command: bool,
+    }
+    let menu = |broken: bool| {
+        let mut app = ui_app();
+        app.add_plugins((InputDispatchPlugin, TabNavigationPlugin))
+            .init_resource::<Activation>();
+        let group = app.world_mut().spawn(TabGroup::new(0)).id();
+        for (index, name) in [(0, "Settings"), (1, "Quit")] {
+            app.world_mut()
+                .spawn((Button, Name::new(name), TabIndex(index), ChildOf(group)))
+                .observe(
+                    move |event: On<FocusedInput<KeyboardInput>>,
+                          mut activation: ResMut<Activation>| {
+                        if event.input.key_code == KeyCode::Enter
+                            && event.input.state == ButtonState::Pressed
+                        {
+                            let dispatched = if broken { "Quit" } else { name };
+                            activation.settings = dispatched == "Settings";
+                            activation.wrong_command = dispatched != name;
+                        }
+                    },
+                );
+        }
+        app
+    };
+    let settings_observed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let observed = settings_observed.clone();
+    let explorer =
+        Explorer::new(1)
+            .with_steps(60)
+            .with_invariant("activate focused command", move |world| {
+                let activation = world.resource::<Activation>();
+                observed.set(activation.settings);
+                if activation.wrong_command {
+                    Err("Settings dispatched Quit".into())
+                } else {
+                    Ok(())
+                }
+            });
+    let keys = [
+        Action::KeyPress { key: MenuKey::Tab },
+        Action::KeyPress {
+            key: MenuKey::Enter,
+        },
+    ];
+    let failure = explorer
+        .run_with(
+            || menu(true),
+            |_, actions| {
+                actions.extend_from_slice(&keys);
+                Ok(())
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(failure.trace, keys);
+    assert_eq!(failure.phase, Phase::Press);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("keyboard.ron");
+    failure.save(&path).unwrap();
+    let saved = Counterexample::load(path).unwrap();
+    let checked = explorer.checking(&[]);
+    assert!(matches!(
+        checked.reproduce(|| menu(true), &saved).unwrap(),
+        Reproduction::Reproduced
+    ));
+    assert!(matches!(
+        checked.reproduce(|| menu(false), &saved).unwrap(),
+        Reproduction::NoViolation { .. }
+    ));
+    assert!(settings_observed.get());
+}
+
+#[test]
 fn discovers_settings_then_replays_without_discovery() {
     let explorer = Explorer::new(1).with_invariant("apply succeeds", |world| {
         if world.resource::<Clicks>().button > 0 {
