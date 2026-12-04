@@ -107,3 +107,5 @@ let verdict = report.outcome?;
 ```
 
 The timeline shows the initial values, then the input, phase, and any changed values after each update. It includes the failing update. If an input cannot be executed, the completed prefix is still available.
+
+To find out where a mouse click went, use `checked.inspect_clicks(build_app, &saved.trace, &[])`. Pass observations instead of `&[]` to see state changes on the same lines. Each `PointerClick` shows its button and original target entity, with its `Name` if available. The inspector captures the name during dispatch, even if the handler despawns the target. It does not list ancestors just because the event bubbled through them. A mouse release with no click reads `click: none`. Delivery tells you what Bevy targeted, not whether a handler acted on it.

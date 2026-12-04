@@ -1,7 +1,13 @@
 //! Read-only observations for inspecting a concrete replay, not checking properties.
 
 use crate::{Action, CheckedExplorer, Phase, Verdict};
-use bevy::prelude::{App, World};
+use bevy::{
+    input::ButtonState,
+    picking::pointer::PointerId,
+    prelude::{
+        App, EntityEvent, Has, Name, On, PointerClick, Query, ResMut, Resource, Window, World,
+    },
+};
 use std::fmt::{Display, Write};
 
 /// Changes are compared by displayed value. Supply a small, deterministic projection.
@@ -46,6 +52,50 @@ impl CheckedExplorer<'_> {
         let outcome = self.replay_recording(build_app, trace, Some(recorder));
         Inspection { timeline, outcome }
     }
+
+    /// Inspect mouse `PointerClick` delivery as well as named observations. Capture
+    /// the original target at dispatch, before deferred despawns. A click target
+    /// is not evidence that the app handled the click.
+    pub fn inspect_clicks(
+        &self,
+        build_app: impl Fn() -> App,
+        trace: &[Action],
+        observations: &[Observation<'_>],
+    ) -> Inspection {
+        self.inspect(
+            || {
+                let mut app = build_app();
+                app.init_resource::<ClickDeliveries>()
+                    .add_observer(record_click);
+                app
+            },
+            trace,
+            observations,
+        )
+    }
+}
+
+#[derive(Resource, Default)]
+struct ClickDeliveries(String);
+
+fn record_click(
+    event: On<PointerClick>,
+    targets: Query<(Option<&Name>, Has<Window>)>,
+    mut deliveries: ResMut<ClickDeliveries>,
+) {
+    let target = event.original_event_target();
+    if event.pointer.id != PointerId::Mouse || event.event_target() != target {
+        return;
+    }
+    write!(deliveries.0, " | click({:?}) -> ", event.button).expect("writing to String");
+    match targets.get(target) {
+        Ok((Some(name), _)) => {
+            write!(deliveries.0, "{:?} ", name.as_str()).expect("writing to String")
+        }
+        Ok((None, true)) => deliveries.0.push_str("window "),
+        _ => (),
+    }
+    write!(deliveries.0, "[{target:?}]").expect("writing to String");
 }
 
 pub(crate) struct Recorder<'a> {
@@ -55,7 +105,7 @@ pub(crate) struct Recorder<'a> {
 }
 
 impl Recorder<'_> {
-    pub(crate) fn sample(&mut self, world: &World, phase: Phase, trace: &[Action]) {
+    pub(crate) fn sample(&mut self, world: &mut World, phase: Phase, trace: &[Action]) {
         if let Some(action) = trace.last() {
             write!(self.timeline, "{} {action} {phase:?}", trace.len()).expect("writing to String");
         } else {
@@ -82,6 +132,26 @@ impl Recorder<'_> {
                     self.previous.push(value);
                 }
             }
+        }
+        if let Some(mut deliveries) = world.get_resource_mut::<ClickDeliveries>() {
+            if deliveries.0.is_empty()
+                && phase == Phase::Release
+                && matches!(
+                    trace.last(),
+                    Some(
+                        Action::PointerClick { .. }
+                            | Action::MouseEdge {
+                                state: ButtonState::Released,
+                                ..
+                            }
+                    )
+                )
+            {
+                self.timeline.push_str(" | click: none");
+            } else {
+                self.timeline.push_str(&deliveries.0);
+            }
+            deliveries.0.clear();
         }
         self.timeline.push('\n');
     }

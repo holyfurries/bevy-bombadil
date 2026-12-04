@@ -53,8 +53,12 @@ fn modal_app(leaky: bool) -> App {
         height: px(100),
         ..default()
     };
+    let panel = app
+        .world_mut()
+        .spawn((Name::new("Panel"), node.clone(), Pickable::IGNORE))
+        .id();
     app.world_mut()
-        .spawn((Button, node.clone()))
+        .spawn((ChildOf(panel), Name::new("Resume"), Button, node.clone()))
         .observe(|_: On<PointerClick>, mut clicks: ResMut<Clicks>| clicks.button += 1);
     let pickable = if leaky {
         Pickable::IGNORE
@@ -62,7 +66,13 @@ fn modal_app(leaky: bool) -> App {
         Pickable::default()
     };
     app.world_mut()
-        .spawn((node, GlobalZIndex(1), pickable))
+        .spawn((
+            ChildOf(panel),
+            Name::new("Backdrop"),
+            node,
+            GlobalZIndex(1),
+            pickable,
+        ))
         .observe(
             |event: On<PointerClick>, mut clicks: ResMut<Clicks>, mut commands: Commands| {
                 clicks.backdrop += 1;
@@ -620,6 +630,73 @@ fn modal_intercepts_then_dismisses_at_the_same_pixel() {
         );
         assert_eq!(observed.get(), expected);
     }
+}
+
+#[test]
+fn inspecting_clicks_names_the_original_target_even_after_despawn() {
+    let pixel = Action::PointerClick {
+        position: UVec2::splat(32),
+    };
+    let trace = [pixel.clone(), pixel];
+    let explorer = Explorer::new(1);
+    let checked = explorer.checking(&[]);
+    for (leaky, targets) in [
+        (false, ["Backdrop", "Resume"]),
+        (true, ["Resume", "Resume"]),
+    ] {
+        let report = checked.inspect_clicks(|| modal_app(leaky), &trace, &[]);
+        assert!(matches!(report.outcome, Ok(Verdict::Passed)));
+        assert_eq!(
+            report.timeline.matches(" | click(").count(),
+            targets.len(),
+            "{}",
+            report.timeline
+        );
+        for (index, target) in targets.iter().enumerate() {
+            assert!(
+                report.timeline.contains(&format!(
+                    "{} PointerClick(32, 32) Release | click(Primary) -> {target:?} [",
+                    index + 1
+                )),
+                "{}",
+                report.timeline
+            );
+        }
+    }
+    assert!(
+        !checked
+            .inspect(|| modal_app(false), &trace, &[])
+            .timeline
+            .contains(" | click")
+    );
+}
+
+#[test]
+fn release_away_from_pressed_target_reports_no_click() {
+    use bevy::input::ButtonState;
+    let edge = |state| Action::MouseEdge {
+        button: MouseButton::Left,
+        state,
+    };
+    let trace = [
+        Action::MouseMove {
+            position: UVec2::splat(32),
+        },
+        edge(ButtonState::Pressed),
+        Action::MouseMove {
+            position: UVec2::splat(120),
+        },
+        edge(ButtonState::Released),
+    ];
+    let report = Explorer::new(1)
+        .checking(&[])
+        .inspect_clicks(|| modal_app(false), &trace, &[]);
+    assert!(matches!(report.outcome, Ok(Verdict::Passed)));
+    assert!(
+        report.timeline.ends_with("Release | click: none\n"),
+        "{}",
+        report.timeline
+    );
 }
 
 #[test]

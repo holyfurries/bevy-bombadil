@@ -477,7 +477,7 @@ impl CheckedExplorer<'_> {
     ) -> Result<(), Counterexample> {
         trial.app.update();
         if let Some(recorder) = &mut trial.recorder {
-            recorder.sample(trial.app.world(), phase, trace);
+            recorder.sample(trial.app.world_mut(), phase, trace);
         }
         for (name, check) in self.invariants {
             if let Err(message) = check(trial.app.world_mut()) {
