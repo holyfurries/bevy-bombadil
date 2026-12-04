@@ -1,0 +1,47 @@
+# Test a Bevy app
+
+Use the same Bevy version as the library (0.20.1) so the `App` and `World` types match. For a local checkout, add this to your app’s `Cargo.toml`, adjusting the path as needed:
+
+```toml
+[dev-dependencies]
+bevy-bombadil = { path = "../bevy-bombadil" }
+```
+
+The [headless example](../examples/check_app.rs) drives a keyboard system and checks that the selected index stays in range. To adapt it, supply three things:
+
+- **An app factory** that registers the plugins, systems, and resources under test. Return the `App` without calling `app.run()`. Shrinking and replay need the same initial state each time.
+- **A property** that inspects the world after each update. Register it with `with_invariant` and return an error describing the state that violated the rule. The built-in UI checks are optional.
+- **An action generator** that offers inputs available in the current state. Inspect the world without changing it: replay executes the recorded inputs without calling the generator.
+
+## Choose how to deliver input
+
+Use `run_with` for keyboard or mixed inputs. A key press records the physical `KeyCode` and logical `Key`, then sends a press and release to the primary window. Include `InputPlugin` and a primary `Window`. If the app routes input by focus, include its focus plugins too. The driver does not synthesize chords, repeats, or text composition.
+
+To test what receives a click, use `run_pointer` with positions in logical primary-window pixels, or `run_pointer_with(build_app, button_centers)` to discover laid-out `bevy::ui_widgets::Button`s. Custom clickable nodes can supply their own probes. Both paths use Bevy layout, a camera, and picking.
+
+If a system only reads `Pressed`, `run` can set that marker directly without layout. It does not test hit delivery or fire `PointerClick`.
+
+## Run a campaign
+
+`explorer.checking(&properties).campaign(32, directory, build_app, generate)` tries 32 consecutive seeds starting at the explorer’s seed. Pass `&[]` if you only need the registered invariants. Each failing seed writes its shortened trace to `seed-<seed>.ron`. Choose a fresh directory for each CI run: traces are never overwritten.
+
+For a rule like “acknowledge the request within 30 updates,” include a `ResponseWithin` property. Deadlines count updates, not actions: a wait advances one update, a key press two, and a pointer click three. If the run ends before a deadline, the campaign reports the obligation as pending rather than passed or failed.
+
+## Reproduce and inspect a failure
+
+A campaign saves failures automatically. For a single run, call `failure.save(path)`. Load the trace with `Counterexample::load(path)` and call `checked.reproduce(build_app, &saved)` with the same properties. The result distinguishes the expected violation, a different violation, and no violation. An error means an input could not be executed.
+
+To see what changed, give `checked.inspect` named observations. For example, to find the update when virtual time paused:
+
+```rust
+use bevy::prelude::{Time, Virtual};
+use bevy_bombadil::Observation;
+
+let report = checked.inspect(build_app, &saved.trace, &[
+    Observation::new("paused", |world| world.resource::<Time<Virtual>>().is_paused()),
+]);
+print!("{}", report.timeline);
+let verdict = report.outcome?;
+```
+
+The timeline shows the initial values, then the input, phase, and any changed values after each update. It includes the failing update. If an input cannot be executed, the completed prefix is still available.

@@ -192,6 +192,7 @@ fn keyboard_menu_shrinks_to_tab_enter_and_reproduces_from_disk() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("keyboard.ron");
     failure.save(&path).unwrap();
+    assert!(std::fs::read_to_string(&path).unwrap().starts_with("V1("));
     let saved = Counterexample::load(path).unwrap();
     let checked = explorer.checking(&[]);
     assert!(matches!(

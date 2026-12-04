@@ -16,7 +16,6 @@ const MAX_TRACE_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Serialize, Deserialize)]
 enum TraceFile<T> {
     V1(T),
-    V3(T),
 }
 
 impl Counterexample {
@@ -26,23 +25,13 @@ impl Counterexample {
             && self.phase == other.phase
     }
 
-    fn requires_v3(&self) -> bool {
-        self.trace
-            .iter()
-            .any(|action| matches!(action, crate::Action::KeyPress { .. }))
-    }
-
     /// Publish a complete trace without overwriting an existing artifact. The parent
     /// directory must exist. Both reading and writing support files up to 8 MiB.
     pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref();
-        let artifact = if self.requires_v3() {
-            TraceFile::V3(self)
-        } else {
-            TraceFile::V1(self)
-        };
-        let data = ron::ser::to_string_pretty(&artifact, ron::ser::PrettyConfig::default())
-            .map_err(io::Error::other)?;
+        let data =
+            ron::ser::to_string_pretty(&TraceFile::V1(self), ron::ser::PrettyConfig::default())
+                .map_err(io::Error::other)?;
         if data.len() > MAX_TRACE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -59,7 +48,7 @@ impl Counterexample {
         Ok(())
     }
 
-    /// Load a V1 or V3 failure. V2 used the retired menu-key format. Unknown versions and malformed or oversized files are rejected.
+    /// Load a V1 failure. Unknown versions and malformed or oversized files are rejected.
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let mut data = Vec::new();
         File::open(path)?
@@ -71,15 +60,9 @@ impl Counterexample {
                 "trace exceeds 8 MiB",
             ));
         }
-        match ron::de::from_bytes::<TraceFile<Self>>(&data)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
-        {
-            TraceFile::V1(failure) if failure.requires_v3() => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "keyboard input requires a V3 trace",
-            )),
-            TraceFile::V1(failure) | TraceFile::V3(failure) => Ok(failure),
-        }
+        let TraceFile::V1(failure) = ron::de::from_bytes(&data)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        Ok(failure)
     }
 }
 

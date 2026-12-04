@@ -4,6 +4,7 @@
 !Cargo.toml
 !Cargo.lock
 !README.md
+!docs/usage.md
 !src/**
 !tests/**
 !examples/check_app.rs
