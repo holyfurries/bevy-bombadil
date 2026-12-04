@@ -27,6 +27,22 @@ If a system only reads `Pressed`, `run` can set that marker directly without lay
 
 For a rule like “acknowledge the request within 30 updates,” include a `ResponseWithin` property. Deadlines count updates, not actions: a wait advances one update, a key press two, and a pointer click three. If the run ends before a deadline, the campaign reports the obligation as pending rather than passed or failed.
 
+### Match each response to its request
+
+Use `ResponseWithin::keyed` when requests can overlap. The first closure returns the request IDs observed on this update. The second checks for a response to one particular ID:
+
+```rust
+let property = ResponseWithin::keyed(
+    "acknowledge request", 6,
+    |world| world.resource::<Requests>().submitted,
+    |world, id| world.resource::<Requests>().acknowledged.as_ref() == Some(id),
+);
+```
+
+Here `submitted` and `acknowledged` are `Option<char>` fields on the `Requests` resource. The trigger can also return several IDs in one update. Each newly present ID starts a deadline. Disappearing from the trigger set does not cancel the request, and repeating an outstanding ID does not extend its deadline. A response on the deadline counts. Use distinct IDs with distinct display strings so a timeout identifies the request in the saved diagnostic.
+
+The [two-request test](../tests/correlated_responses.rs) submits A and B, acknowledges B first, and inspects the saved trace when A times out.
+
 ## Check for flaky failures
 
 Set `Explorer::new(seed).with_replay_checks(3)` to replay each discovered failure three times on fresh apps before shrinking. All three must reproduce the first violation at the same step and phase, with the same property name and diagnostic. If any replay disagrees or cannot execute the inputs, the explorer keeps the original trace. If shrinking finds a shorter candidate, the explorer checks it three times too. A failed confirmation also leaves the original trace intact.

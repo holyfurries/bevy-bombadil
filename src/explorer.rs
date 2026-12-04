@@ -242,30 +242,27 @@ pub struct CheckedExplorer<'a> {
 struct Trial<'a> {
     recorder: Option<crate::inspect::Recorder<'a>>,
     app: App,
-    monitors: Vec<Monitor>,
+    monitors: Vec<Box<dyn Monitor + 'a>>,
 }
 
 impl CheckedExplorer<'_> {
-    fn trial<'a>(&self, app: App, recorder: Option<crate::inspect::Recorder<'a>>) -> Trial<'a> {
+    fn trial<'a>(&'a self, app: App, recorder: Option<crate::inspect::Recorder<'a>>) -> Trial<'a> {
         Trial {
             recorder,
             app,
-            monitors: vec![Monitor::default(); self.properties.len()],
+            monitors: self
+                .properties
+                .iter()
+                .map(ResponseWithin::monitor)
+                .collect(),
         }
     }
 
     fn finish(&self, trial: &Trial) -> Verdict {
-        let pending: Vec<_> = self
-            .properties
-            .iter()
-            .zip(&trial.monitors)
-            .filter_map(|(property, monitor)| {
-                Some(PendingResponse {
-                    property: property.name.clone(),
-                    updates_remaining: monitor.remaining?,
-                })
-            })
-            .collect();
+        let mut pending = Vec::new();
+        for (property, monitor) in self.properties.iter().zip(&trial.monitors) {
+            monitor.pending(&property.name, &mut pending);
+        }
         if pending.is_empty() {
             Verdict::Passed
         } else {
@@ -450,7 +447,7 @@ impl CheckedExplorer<'_> {
             }
         }
         for (property, monitor) in self.properties.iter().zip(&mut trial.monitors) {
-            if let Err(message) = monitor.observe(property, trial.app.world()) {
+            if let Err(message) = monitor.observe(trial.app.world()) {
                 return Err(Counterexample {
                     seed: self.seed,
                     phase,

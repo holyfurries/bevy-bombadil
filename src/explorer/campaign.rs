@@ -132,6 +132,7 @@ mod tests {
             [(
                 1,
                 vec![PendingResponse {
+                    key: None,
                     property: "wait completes".into(),
                     updates_remaining: 4
                 }]

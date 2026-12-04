@@ -1,17 +1,19 @@
 use bevy::prelude::World;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Display,
+};
 
-/// After a false-to-true trigger (including true at startup), expect a response
-/// on the same update or one of the next `updates` updates. A sustained trigger
-/// does not rearm. Overlapping requests share the earliest deadline: observing
-/// the response satisfies all outstanding requests for this property.
+/// A bounded response property. Monitor state belongs to one trial, not the spec.
 pub struct ResponseWithin {
     pub(crate) name: String,
-    updates: u32,
-    trigger: Box<dyn Fn(&World) -> bool>,
-    response: Box<dyn Fn(&World) -> bool>,
+    rule: Box<dyn Rule>,
 }
 
 impl ResponseWithin {
+    /// After a false-to-true trigger (including true at startup), expect a response
+    /// on that update or one of the next `updates` updates. Overlapping requests
+    /// share the earliest deadline and one response satisfies them all.
     pub fn new(
         name: impl Into<String>,
         updates: u32,
@@ -20,49 +22,134 @@ impl ResponseWithin {
     ) -> Self {
         Self {
             name: name.into(),
-            updates,
-            trigger: Box::new(trigger),
-            response: Box::new(response),
+            rule: Box::new(KeyedRule {
+                updates,
+                capture: move |w: &World| trigger(w).then_some(()),
+                response: move |w: &World, _: &()| response(w),
+                label: |_| None,
+            }),
         }
+    }
+
+    /// Each key newly present in `requests` starts its own inclusive deadline.
+    /// Removing a key from the trigger set doesn't cancel it. A sustained key
+    /// doesn't rearm, and reissuing a pending key doesn't extend its deadline.
+    /// Use distinct keys for requests that need independent acknowledgments.
+    pub fn keyed<K, I>(
+        name: impl Into<String>,
+        updates: u32,
+        requests: impl Fn(&World) -> I + 'static,
+        response: impl Fn(&World, &K) -> bool + 'static,
+    ) -> Self
+    where
+        K: Ord + Clone + Display + 'static,
+        I: IntoIterator<Item = K> + 'static,
+    {
+        Self {
+            name: name.into(),
+            rule: Box::new(KeyedRule {
+                updates,
+                capture: requests,
+                response,
+                label: |key: &K| Some(key.to_string()),
+            }),
+        }
+    }
+
+    pub(crate) fn monitor(&self) -> Box<dyn Monitor + '_> {
+        self.rule.start()
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct PendingResponse {
     pub property: String,
+    pub key: Option<String>,
     pub updates_remaining: u32,
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct Monitor {
-    triggered: bool,
-    pub(crate) remaining: Option<u32>,
+trait Rule {
+    fn start(&self) -> Box<dyn Monitor + '_>;
 }
 
-impl Monitor {
-    pub(crate) fn observe(
-        &mut self,
-        property: &ResponseWithin,
-        world: &World,
-    ) -> Result<(), String> {
-        let triggered = (property.trigger)(world);
-        let rising = triggered && !self.triggered;
-        self.triggered = triggered;
-        let remaining = match self.remaining {
-            Some(remaining) => remaining - 1,
-            None if rising => property.updates,
-            None => return Ok(()),
-        };
-        self.remaining = if (property.response)(world) {
-            None
-        } else if remaining == 0 {
+pub(crate) trait Monitor {
+    fn observe(&mut self, world: &World) -> Result<(), String>;
+    fn pending(&self, property: &str, out: &mut Vec<PendingResponse>);
+}
+
+struct KeyedRule<K, C, R> {
+    updates: u32,
+    capture: C,
+    response: R,
+    label: fn(&K) -> Option<String>,
+}
+
+impl<K, I, C, R> Rule for KeyedRule<K, C, R>
+where
+    K: Ord + Clone,
+    I: IntoIterator<Item = K>,
+    C: Fn(&World) -> I,
+    R: Fn(&World, &K) -> bool,
+{
+    fn start(&self) -> Box<dyn Monitor + '_> {
+        Box::new(KeyedMonitor {
+            rule: self,
+            previous: BTreeSet::new(),
+            remaining: BTreeMap::new(),
+        })
+    }
+}
+
+struct KeyedMonitor<'a, K, C, R> {
+    rule: &'a KeyedRule<K, C, R>,
+    previous: BTreeSet<K>,
+    remaining: BTreeMap<K, u32>,
+}
+
+impl<K, I, C, R> Monitor for KeyedMonitor<'_, K, C, R>
+where
+    K: Ord + Clone,
+    I: IntoIterator<Item = K>,
+    C: Fn(&World) -> I,
+    R: Fn(&World, &K) -> bool,
+{
+    fn observe(&mut self, world: &World) -> Result<(), String> {
+        for remaining in self.remaining.values_mut() {
+            *remaining -= 1;
+        }
+        let current: BTreeSet<_> = (self.rule.capture)(world).into_iter().collect();
+        for key in current.difference(&self.previous) {
+            self.remaining
+                .entry(key.clone())
+                .or_insert(self.rule.updates);
+        }
+        self.previous = current;
+        self.remaining
+            .retain(|key, _| !(self.rule.response)(world, key));
+        if let Some((key, _)) = self
+            .remaining
+            .iter()
+            .find(|(_, remaining)| **remaining == 0)
+        {
+            let request =
+                (self.rule.label)(key).map_or_else(String::new, |label| format!(" for {label:?}"));
             return Err(format!(
-                "response not observed within {} updates",
-                property.updates
+                "response{request} not observed within {} updates",
+                self.rule.updates
             ));
-        } else {
-            Some(remaining)
-        };
+        }
         Ok(())
+    }
+
+    fn pending(&self, property: &str, out: &mut Vec<PendingResponse>) {
+        out.extend(
+            self.remaining
+                .iter()
+                .map(|(key, &updates_remaining)| PendingResponse {
+                    property: property.to_owned(),
+                    key: (self.rule.label)(key),
+                    updates_remaining,
+                }),
+        );
     }
 }
