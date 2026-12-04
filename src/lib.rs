@@ -1,8 +1,13 @@
-//! Seeded, in-process tests for Bevy systems that consume `Interaction`.
+//! Seeded, in-process tests for Bevy UI. Properties run after every update.
 //!
-//! Each step either waits one update or sets a button to `Pressed` for one
-//! update and releases it for the next. Properties run after every update.
-//! This driver does not hit-test coordinates or dispatch pointer events.
+//! [`Explorer::run`] sets `Interaction` directly to test button handlers without
+//! layout. To test which node receives a real picking event, use
+//! `explorer.run_pointer(build_app, &[UVec2::new(32, 32)])` instead. It explores
+//! waits and clicks at the supplied primary-window positions (logical pixels).
+//! Each coordinate click sends a mouse move, primary press and primary release
+//! through Bevy picking on separate updates. Replay uses the recorded coordinates,
+//! not entity names or the current center of a button. This exercises picking
+//! observers, not OS input or Bevy's separate `ButtonInput<MouseButton>` path.
 //!
 //! To reproduce a failure, call `explorer.replay(build_app, &failure.trace)`
 //! with the same initial world and deterministic systems. Give buttons stable,
@@ -16,6 +21,9 @@ pub mod explorer;
 pub mod invariants;
 
 pub use explorer::{Action, Counterexample, Explorer, Phase};
+
+#[cfg(test)]
+mod pointer_tests;
 
 #[cfg(test)]
 mod tests {

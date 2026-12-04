@@ -1,4 +1,9 @@
-use bevy::prelude::*;
+use bevy::{
+    camera::RenderTarget,
+    picking::pointer::{Location, PointerAction, PointerId, PointerInput, PointerLocation},
+    prelude::*,
+    window::PrimaryWindow,
+};
 use std::fmt;
 
 /// SplitMix64 makes action selection deterministic for a given candidate order.
@@ -28,6 +33,8 @@ impl Rng {
 pub enum Action {
     /// Click the button identified by `label`. The discovery index is diagnostic only.
     ClickButton { index: usize, label: String },
+    /// Move, press, then release the primary mouse button at logical primary-window pixels.
+    PointerClick { position: UVec2 },
     /// Advance one frame without clicking.
     Tick,
 }
@@ -36,6 +43,9 @@ impl fmt::Display for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ClickButton { index, label } => write!(f, "Click(#{index} {label:?})"),
+            Self::PointerClick { position } => {
+                write!(f, "PointerClick({}, {})", position.x, position.y)
+            }
             Self::Tick => write!(f, "Tick"),
         }
     }
@@ -45,6 +55,7 @@ impl fmt::Display for Action {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Phase {
     Startup,
+    Move,
     Press,
     Release,
     Tick,
@@ -131,6 +142,92 @@ impl Explorer {
         Ok(())
     }
 
+    /// Explore fixed logical-pixel probes and waits using Bevy's picking pipeline.
+    /// Requires the normal mouse pointer, UI picking plugin and one primary window.
+    /// A configuration error is distinct from a property violation.
+    pub fn run_pointer(
+        &self,
+        build_app: impl Fn() -> App,
+        positions: &[UVec2],
+    ) -> Result<Option<Counterexample>, String> {
+        if positions.is_empty() {
+            return Err("pointer exploration needs at least one probe".into());
+        }
+        let mut app = build_app();
+        let mut trace = Vec::new();
+        if let Err(failure) = self.update(&mut app, Phase::Startup, &trace) {
+            return Ok(Some(failure));
+        }
+        let mut rng = Rng::new(self.seed);
+        for _ in 0..self.steps {
+            let index = rng.below(positions.len() + 1);
+            let result = if let Some(&position) = positions.get(index) {
+                trace.push(Action::PointerClick { position });
+                self.pointer_click(&mut app, position, &trace)?
+            } else {
+                trace.push(Action::Tick);
+                self.update(&mut app, Phase::Tick, &trace).err()
+            };
+            if let Some(failure) = result {
+                return Ok(Some(self.shrink(&build_app, failure)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn pointer_click(
+        &self,
+        app: &mut App,
+        position: UVec2,
+        trace: &[Action],
+    ) -> Result<Option<Counterexample>, String> {
+        if !app.is_plugin_added::<bevy::ui::picking_backend::UiPickingPlugin>()
+            || !app.world().contains_resource::<Messages<PointerInput>>()
+        {
+            return Err("pointer driver requires Bevy UI picking".into());
+        }
+        let world = app.world_mut();
+        let window = world
+            .query_filtered::<Entity, (With<Window>, With<PrimaryWindow>)>()
+            .single(world)
+            .map_err(|_| "expected one primary window")?;
+        let target = RenderTarget::default()
+            .normalize(Some(window))
+            .ok_or("cannot resolve primary window")?;
+        let location = Location {
+            target,
+            position: position.as_vec2(),
+        };
+        let previous = world
+            .query::<(&PointerId, &PointerLocation)>()
+            .iter(world)
+            .find(|(id, _)| **id == PointerId::Mouse)
+            .ok_or("missing Bevy mouse pointer")?
+            .1
+            .location();
+        let delta = previous
+            .filter(|p| p.target == location.target)
+            .map_or(Vec2::ZERO, |p| location.position - p.position);
+        for (phase, action) in [
+            (Phase::Move, PointerAction::Move { delta }),
+            (Phase::Press, PointerAction::Press(PointerButton::Primary)),
+            (
+                Phase::Release,
+                PointerAction::Release(PointerButton::Primary),
+            ),
+        ] {
+            app.world_mut().write_message(PointerInput::new(
+                PointerId::Mouse,
+                location.clone(),
+                action,
+            ));
+            if let Err(failure) = self.update(app, phase, trace) {
+                return Ok(Some(failure));
+            }
+        }
+        Ok(None)
+    }
+
     fn update(&self, app: &mut App, phase: Phase, trace: &[Action]) -> Result<(), Counterexample> {
         app.update();
         for (name, check) in &self.invariants {
@@ -179,6 +276,12 @@ impl Explorer {
         }
         for (i, action) in trace.iter().enumerate() {
             let target = match action {
+                Action::PointerClick { position } => {
+                    if let Some(failure) = self.pointer_click(&mut app, *position, &trace[..=i])? {
+                        return Ok(Some(failure));
+                    }
+                    continue;
+                }
                 Action::Tick => None,
                 Action::ClickButton { label, .. } => {
                     let buttons = visible_buttons(app.world_mut());
