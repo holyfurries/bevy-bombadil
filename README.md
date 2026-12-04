@@ -45,6 +45,23 @@ For a bounded response such as â€œa request is acknowledged within 30 updates,â€
 
 `checked.campaign(32, directory, build_app, generate)` runs 32 consecutive seeds starting at the explorer seed. The report separates passed seeds, pending obligations, and violations. Each failing seed writes a shortened `seed-<seed>.ron`. Choose a fresh directory for each CI run because traces are never overwritten.
 
+### Inspect state changes during replay
+
+Use `checked.inspect` with a saved trace and small, read-only observations. For example, to see which update paused virtual time:
+
+```rust
+use bevy::prelude::{Time, Virtual};
+use bevy_bombadil::Observation;
+
+let report = checked.inspect(build_app, &saved.trace, &[
+    Observation::new("paused", |world| world.resource::<Time<Virtual>>().is_paused()),
+]);
+print!("{}", report.timeline);
+let verdict = report.outcome?;
+```
+
+Startup lists all observed values. Each subsequent line identifies the input and phase, and shows only values that changed. Sampling includes the failing update. If an input cannot be executed, the timeline still contains the completed prefix. Observations do not run during exploration or shrinking and do not change the saved trace format.
+
 Keyboard traces use V3 and store the physical and logical key separately. Older V2 menu-key traces must be regenerated. V1 traces without keyboard input still load.
 
 To reproduce a single failure, call `failure.save(path)`, then `Counterexample::load(path)` in another process. Use `checked.reproduce(build_app, &saved)` with the same properties and deterministic initial state. It distinguishes a matching violation, a different violation, and a trace with no violation. An error means an input could not be executed.

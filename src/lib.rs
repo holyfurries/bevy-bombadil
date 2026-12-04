@@ -54,6 +54,8 @@
 //! ```
 
 pub mod explorer;
+pub mod inspect;
+pub use inspect::{Inspection, Observation};
 pub mod invariants;
 pub mod temporal;
 pub mod trace;

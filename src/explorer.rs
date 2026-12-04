@@ -220,14 +220,16 @@ pub struct CheckedExplorer<'a> {
     properties: &'a [ResponseWithin],
 }
 
-struct Trial {
+struct Trial<'a> {
+    recorder: Option<crate::inspect::Recorder<'a>>,
     app: App,
     monitors: Vec<Monitor>,
 }
 
 impl CheckedExplorer<'_> {
-    fn trial(&self, app: App) -> Trial {
+    fn trial<'a>(&self, app: App, recorder: Option<crate::inspect::Recorder<'a>>) -> Trial<'a> {
         Trial {
+            recorder,
             app,
             monitors: vec![Monitor::default(); self.properties.len()],
         }
@@ -254,7 +256,7 @@ impl CheckedExplorer<'_> {
 
     /// Explore ECS interactions, checking the initial update and every following update.
     pub fn run(&self, build_app: impl Fn() -> App) -> Verdict {
-        let mut trial = self.trial(build_app());
+        let mut trial = self.trial(build_app(), None);
         let mut trace = Vec::new();
         if let Err(failure) = self.update(&mut trial, Phase::Startup, &trace) {
             return Verdict::Violated(failure);
@@ -324,7 +326,7 @@ impl CheckedExplorer<'_> {
         build_app: impl Fn() -> App,
         mut generate: impl FnMut(&mut World, &mut Vec<Action>) -> Result<(), String>,
     ) -> Result<Verdict, String> {
-        let mut trial = self.trial(build_app());
+        let mut trial = self.trial(build_app(), None);
         let mut trace = Vec::new();
         let mut candidates = Vec::new();
         if let Err(failure) = self.update(&mut trial, Phase::Startup, &trace) {
@@ -409,6 +411,9 @@ impl CheckedExplorer<'_> {
         trace: &[Action],
     ) -> Result<(), Counterexample> {
         trial.app.update();
+        if let Some(recorder) = &mut trial.recorder {
+            recorder.sample(trial.app.world(), phase, trace);
+        }
         for (name, check) in self.invariants {
             if let Err(message) = check(trial.app.world_mut()) {
                 return Err(Counterexample {
@@ -454,7 +459,16 @@ impl CheckedExplorer<'_> {
     /// Report the first violation or the verdict at the end of the trace. Missing and ambiguous
     /// labels are divergence errors. Give repeated buttons distinct Bevy Names.
     pub fn replay(&self, build_app: impl Fn() -> App, trace: &[Action]) -> Result<Verdict, String> {
-        let mut trial = self.trial(build_app());
+        self.replay_recording(build_app, trace, None)
+    }
+
+    pub(crate) fn replay_recording(
+        &self,
+        build_app: impl Fn() -> App,
+        trace: &[Action],
+        recorder: Option<crate::inspect::Recorder<'_>>,
+    ) -> Result<Verdict, String> {
+        let mut trial = self.trial(build_app(), recorder);
         if let Err(failure) = self.update(&mut trial, Phase::Startup, &[]) {
             return Ok(Verdict::Violated(failure));
         }
