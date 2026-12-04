@@ -7,4 +7,4 @@ description = "Bombadil-inspired property-based UI explorer and invariant checke
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-bevy = { version = "0.19", default-features = false, features = ["ui"] }
+bevy = { version = "0.20.1", default-features = false, features = ["ui"] }

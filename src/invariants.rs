@@ -1,8 +1,9 @@
+use bevy::ui_widgets::Button;
 use bevy::{prelude::*, ui::FocusPolicy};
 
 /// Every `Node` descendant of a `Button` must have `FocusPolicy::Pass` and `Pickable::IGNORE`
-/// so clicking on a button's label, icon, or inner frame never swallows `Interaction` or
-/// `Pointer<Click>` events.
+/// so clicking on a button's label, icon, or inner frame never swallows a press or
+/// `PointerClick` events.
 pub fn button_descendants_pass_focus_and_picking(world: &mut World) -> Result<(), String> {
     let buttons: Vec<Entity> = world
         .query_filtered::<Entity, With<Button>>()

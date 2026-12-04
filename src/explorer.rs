@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use bevy::ui_widgets::Button;
 use std::fmt;
 
 /// Deterministic splitmix64 PRNG so every exploration run and shrunk counterexample is 100%
@@ -261,16 +262,15 @@ fn button_label(world: &World, root: Entity) -> String {
 }
 
 fn press_button(world: &mut World, entity: Entity) {
-    if let Some(mut interaction) = world.get_mut::<Interaction>(entity) {
-        *interaction = Interaction::Pressed;
-    }
+    world.entity_mut(entity).insert(bevy::ui::Pressed);
 }
 
 fn release_buttons(world: &mut World) {
-    let mut q = world.query::<&mut Interaction>();
-    for mut interaction in q.iter_mut(world) {
-        if *interaction == Interaction::Pressed {
-            *interaction = Interaction::None;
-        }
+    let pressed: Vec<_> = world
+        .query_filtered::<Entity, With<bevy::ui::Pressed>>()
+        .iter(world)
+        .collect();
+    for entity in pressed {
+        world.entity_mut(entity).remove::<bevy::ui::Pressed>();
     }
 }

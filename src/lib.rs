@@ -6,6 +6,7 @@ pub use explorer::{Action, Counterexample, Explorer};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ui_widgets::Button;
     use bevy::{prelude::*, ui::FocusPolicy};
 
     #[derive(Component)]
@@ -23,7 +24,10 @@ mod tests {
         ));
     }
 
-    fn handle_counter(mut counter: ResMut<Counter>, q: Query<&Interaction, With<DangerButton>>) {
+    fn handle_counter(
+        mut counter: ResMut<Counter>,
+        q: Query<(), (With<bevy::ui::Pressed>, With<DangerButton>)>,
+    ) {
         for &i in &q {
             if i == Interaction::Pressed {
                 counter.0 += 1;
