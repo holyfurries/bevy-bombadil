@@ -41,6 +41,26 @@ let drag = [
 
 `MouseMove` updates the primary window cursor in logical pixels. Mouse edges reach `ButtonInput<MouseButton>` and, when enabled, Bevy picking. Cursor movement does not synthesize raw relative `MouseMotion`. Generators should consult `ButtonInput::pressed` before offering an edge: pressing an already held input or releasing one that is up is an execution error, including during replay.
 
+## Weight action groups
+
+Use `run_weighted` when the number of available targets shouldn't determine how often a kind of action is tried. Each `offer` defines one group for this step:
+
+```rust
+use bevy::{input::keyboard::Key, prelude::KeyCode};
+use bevy_bombadil::{button_centers, Action};
+
+let failure = explorer.run_weighted(build_app, |world, groups| {
+    let mut centers = Vec::new();
+    button_centers(world, &mut centers)?;
+    groups.offer(4, centers.into_iter().map(|position| Action::PointerClick { position }));
+    groups.offer(4, [Action::KeyPress { key_code: KeyCode::Tab, logical_key: Key::Tab }]);
+    groups.offer(1, [Action::Tick]);
+    Ok(())
+})?;
+```
+
+With any clickable centers offered, the pointer and keyboard groups each receive 4/9 of the probability. Within the pointer group every center is equally likely. Empty groups and zero weights are ignored. Waiting is explicit unless no group is eligible, in which case the explorer waits one update. For multiple seeds, pass the same generator to `checked.campaign_weighted`. Traces contain inputs, not group definitions.
+
 ## Run a campaign
 
 `explorer.checking(&properties).campaign(32, directory, build_app, generate)` tries 32 consecutive seeds starting at the explorer’s seed. Pass `&[]` if you only need the registered invariants. Each failing seed writes its shortened trace to `seed-<seed>.ron`. Choose a fresh directory for each CI run: traces are never overwritten.

@@ -114,6 +114,125 @@ fn settings_app() -> App {
 }
 
 #[test]
+fn weighted_campaign_keeps_keyboard_choices_independent_of_pointer_count() {
+    use bevy::input::keyboard::Key;
+    let campaign = |pointer_count: u32, pointer_weight: u32| {
+        let collected = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Vec<bool>>::new()));
+        let observed = collected.clone();
+        let explorer =
+            Explorer::new(10)
+                .with_steps(16)
+                .with_invariant("record inputs", move |world| {
+                    let mut runs = observed.borrow_mut();
+                    let inputs = runs.last_mut().unwrap();
+                    if world
+                        .resource::<ButtonInput<MouseButton>>()
+                        .just_pressed(MouseButton::Left)
+                    {
+                        inputs.push(false);
+                    }
+                    if world
+                        .resource::<ButtonInput<KeyCode>>()
+                        .just_pressed(KeyCode::Enter)
+                    {
+                        inputs.push(true);
+                    }
+                    Ok(())
+                });
+        let dir = tempfile::tempdir().unwrap();
+        let report = explorer
+            .checking(&[])
+            .campaign_weighted(
+                4,
+                dir.path(),
+                || {
+                    collected.borrow_mut().push(Vec::new());
+                    ui_app()
+                },
+                |_, groups| {
+                    groups.offer(
+                        pointer_weight,
+                        (0..pointer_count).map(|x| Action::PointerClick {
+                            position: UVec2::new(x, 10),
+                        }),
+                    );
+                    groups.offer(
+                        1,
+                        [Action::KeyPress {
+                            key_code: KeyCode::Enter,
+                            logical_key: Key::Enter,
+                        }],
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(report.passed, [10, 11, 12, 13]);
+        collected.take()
+    };
+    let one = campaign(1, 1);
+    assert_eq!(one, campaign(100, 1));
+    assert!(
+        one.iter()
+            .all(|seed| seed.len() == 16 && seed.contains(&true) && seed.contains(&false))
+    );
+    assert!(
+        campaign(1, u32::MAX)
+            .iter()
+            .flatten()
+            .all(|keyboard| !keyboard)
+    );
+}
+
+#[test]
+fn weighted_empty_step_waits_and_failure_replays_without_groups() {
+    use bevy::input::keyboard::Key;
+    let explorer = Explorer::new(42)
+        .with_steps(2)
+        .with_invariant("no activation", |world| {
+            if world
+                .resource::<ButtonInput<KeyCode>>()
+                .just_pressed(KeyCode::Enter)
+            {
+                Err("activated".into())
+            } else {
+                Ok(())
+            }
+        });
+    let checked = explorer.checking(&[]);
+    let directory = tempfile::tempdir().unwrap();
+    let key = Action::KeyPress {
+        key_code: KeyCode::Enter,
+        logical_key: Key::Enter,
+    };
+    let report = checked
+        .campaign_weighted(1, directory.path(), ui_app, |world, groups| {
+            groups.offer(u32::MAX, []);
+            groups.offer(
+                0,
+                [Action::ClickButton {
+                    index: 0,
+                    label: "missing".into(),
+                }],
+            );
+            if world.resource::<bevy::diagnostic::FrameCount>().0 >= 2 {
+                groups.offer(1, [key.clone()]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let [failure] = report.violations.as_slice() else {
+        panic!("expected a failure after the mandatory wait")
+    };
+    let saved = Counterexample::load(&failure.path).unwrap();
+    assert_eq!(saved.trace, [key]);
+    assert!(matches!(
+        checked.reproduce(ui_app, &saved).unwrap(),
+        Reproduction::Reproduced
+    ));
+}
+
+#[test]
 fn secondary_mouse_drag_replays_through_window_input_and_picking() {
     use bevy::input::ButtonState;
     #[derive(Resource, Default)]

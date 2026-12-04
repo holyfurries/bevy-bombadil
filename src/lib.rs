@@ -65,8 +65,8 @@ pub use temporal::{PendingResponse, ResponseWithin};
 pub use trace::Reproduction;
 
 pub use explorer::{
-    Action, CheckedExplorer, Counterexample, Explorer, Phase, ReplayChecks, ReplayCounts, Verdict,
-    button_centers,
+    Action, ActionGroups, CheckedExplorer, Counterexample, Explorer, Phase, ReplayChecks,
+    ReplayCounts, Verdict, button_centers,
 };
 
 #[cfg(test)]

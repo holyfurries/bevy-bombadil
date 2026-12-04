@@ -1,4 +1,4 @@
-use super::{Action, CheckedExplorer, PendingResponse, ReplayChecks, Verdict};
+use super::{Action, ActionGroups, CheckedExplorer, PendingResponse, ReplayChecks, Verdict};
 use bevy::prelude::{App, World};
 use std::{
     fs,
@@ -34,6 +34,30 @@ impl CheckedExplorer<'_> {
         build_app: impl Fn() -> App,
         generate: impl Fn(&mut World, &mut Vec<Action>) -> Result<(), String>,
     ) -> Result<CampaignReport, String> {
+        self.campaign_using(runs, directory.as_ref(), |run| {
+            run.run_with(&build_app, &generate)
+        })
+    }
+
+    /// Run the same seed campaign and artifact workflow with weighted action groups.
+    pub fn campaign_weighted(
+        &self,
+        runs: u32,
+        directory: impl AsRef<Path>,
+        build_app: impl Fn() -> App,
+        generate: impl Fn(&mut World, &mut ActionGroups) -> Result<(), String>,
+    ) -> Result<CampaignReport, String> {
+        self.campaign_using(runs, directory.as_ref(), |run| {
+            run.run_weighted(&build_app, &generate)
+        })
+    }
+
+    fn campaign_using(
+        &self,
+        runs: u32,
+        directory: &Path,
+        explore: impl Fn(&Self) -> Result<Verdict, String>,
+    ) -> Result<CampaignReport, String> {
         let last = runs
             .checked_sub(1)
             .ok_or("campaign needs at least one seed")?;
@@ -41,16 +65,12 @@ impl CheckedExplorer<'_> {
             .seed
             .checked_add(u64::from(last))
             .ok_or("campaign seed range overflows u64")?;
-        let directory = directory.as_ref();
         fs::create_dir_all(directory)
             .map_err(|e| format!("create campaign directory {}: {e}", directory.display()))?;
         let mut report = CampaignReport::default();
         for seed in self.seed..=last_seed {
             let run = Self { seed, ..*self };
-            match run
-                .run_with(&build_app, &generate)
-                .map_err(|e| format!("seed {seed}: {e}"))?
-            {
+            match explore(&run).map_err(|e| format!("seed {seed}: {e}"))? {
                 Verdict::Passed => report.passed.push(seed),
                 Verdict::Pending(obligations) => report.pending.push((seed, obligations)),
                 Verdict::Violated(failure) => {

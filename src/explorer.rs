@@ -1,6 +1,8 @@
 mod calibration;
 pub use calibration::{ReplayChecks, ReplayCounts};
 mod campaign;
+mod groups;
+pub use groups::ActionGroups;
 mod input;
 pub use campaign::{CampaignReport, SavedViolation};
 use input::Input;
@@ -35,7 +37,17 @@ impl Rng {
     }
 
     fn below(&mut self, bound: usize) -> usize {
-        (self.next_u64() as usize) % bound
+        self.uniform(bound as u64) as usize
+    }
+
+    fn uniform(&mut self, bound: u64) -> u64 {
+        let threshold = bound.wrapping_neg() % bound;
+        loop {
+            let value = self.next_u64();
+            if value >= threshold {
+                return value % bound;
+            }
+        }
     }
 }
 
@@ -221,6 +233,17 @@ impl Explorer {
             .map(Verdict::violation)
     }
 
+    /// Explore app-defined weighted groups. See [`CheckedExplorer::run_weighted`].
+    pub fn run_weighted(
+        &self,
+        build_app: impl Fn() -> App,
+        generate: impl FnMut(&mut World, &mut ActionGroups) -> Result<(), String>,
+    ) -> Result<Option<Counterexample>, String> {
+        self.checking(&[])
+            .run_weighted(build_app, generate)
+            .map(Verdict::violation)
+    }
+
     pub fn replay(
         &self,
         build_app: impl Fn() -> App,
@@ -361,9 +384,38 @@ impl CheckedExplorer<'_> {
         build_app: impl Fn() -> App,
         mut generate: impl FnMut(&mut World, &mut Vec<Action>) -> Result<(), String>,
     ) -> Result<Verdict, String> {
+        let mut candidates = Vec::new();
+        self.run_selecting(build_app, |world, rng| {
+            candidates.clear();
+            generate(world, &mut candidates)?;
+            candidates.push(Action::Tick);
+            Ok(candidates.swap_remove(rng.below(candidates.len())))
+        })
+    }
+
+    /// Select a nonempty group by weight, then an action uniformly within it.
+    /// Offer `Action::Tick` explicitly to weight waits. With no eligible group,
+    /// the step is a wait. Replay and shrinking never call the generator.
+    pub fn run_weighted(
+        &self,
+        build_app: impl Fn() -> App,
+        mut generate: impl FnMut(&mut World, &mut ActionGroups) -> Result<(), String>,
+    ) -> Result<Verdict, String> {
+        let mut groups = ActionGroups::default();
+        self.run_selecting(build_app, |world, rng| {
+            groups.clear();
+            generate(world, &mut groups)?;
+            groups.choose(rng)
+        })
+    }
+
+    fn run_selecting(
+        &self,
+        build_app: impl Fn() -> App,
+        mut select: impl FnMut(&mut World, &mut Rng) -> Result<Action, String>,
+    ) -> Result<Verdict, String> {
         let mut trial = self.trial(build_app(), None);
         let mut trace = Vec::new();
-        let mut candidates = Vec::new();
         if let Err(failure) = self.update(&mut trial, Phase::Startup, &trace) {
             return Ok(Verdict::Violated(
                 self.finalize_failure(&build_app, failure),
@@ -371,11 +423,7 @@ impl CheckedExplorer<'_> {
         }
         let mut rng = Rng::new(self.seed);
         for _ in 0..self.steps {
-            candidates.clear();
-            generate(trial.app.world_mut(), &mut candidates)?;
-            candidates.push(Action::Tick);
-            let index = rng.below(candidates.len());
-            trace.push(candidates.swap_remove(index));
+            trace.push(select(trial.app.world_mut(), &mut rng)?);
             if let Some(failure) = self.execute(&mut trial, &trace)? {
                 return Ok(Verdict::Violated(
                     self.finalize_failure(&build_app, failure),
