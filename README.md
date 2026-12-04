@@ -2,6 +2,10 @@
 
 Bombadil-inspired property-based UI explorer and invariant checker for Bevy (`0.19`).
 
+## License
+
+You may use this crate under either the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT License](LICENSE-MIT), at your option.
+
 ## What it checks
 
 - **Universal Bevy UI invariants (`invariants::check_all`):**
