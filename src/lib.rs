@@ -13,8 +13,8 @@
 //! observers, not OS input or Bevy's separate `ButtonInput<MouseButton>` path.
 //!
 //! For keyboard or mixed inputs use [`Explorer::run_with`]. For example, a menu
-//! generator can append `Action::KeyPress { key: MenuKey::Tab }` and
-//! `Action::KeyPress { key: MenuKey::Enter }`. Each sends a Bevy `KeyboardInput`
+//! generator can append `Action::KeyPress { key_code: KeyCode::Tab, logical_key: Key::Tab }`.
+//! Each sends a Bevy `KeyboardInput`
 //! press and release on consecutive updates. The app owns focus and activation.
 //!
 //! To reproduce a failure, call `explorer.replay(build_app, &failure.trace)`
@@ -61,7 +61,7 @@ pub use temporal::{PendingResponse, ResponseWithin};
 pub use trace::Reproduction;
 
 pub use explorer::{
-    Action, CheckedExplorer, Counterexample, Explorer, MenuKey, Phase, Verdict, button_centers,
+    Action, CheckedExplorer, Counterexample, Explorer, Phase, Verdict, button_centers,
 };
 
 #[cfg(test)]
@@ -96,6 +96,68 @@ mod tests {
         q: Query<(), (With<Pressed>, With<DangerButton>)>,
     ) {
         counter.0 += q.iter().count() as u32;
+    }
+
+    #[test]
+    fn arbitrary_physical_and_logical_keys_survive_save_and_delivery() {
+        use bevy::input::{
+            ButtonState,
+            keyboard::{Key, KeyboardInput},
+        };
+        let action = Action::KeyPress {
+            key_code: KeyCode::KeyA,
+            logical_key: Key::Character("λ".into()),
+        };
+        #[derive(Resource, Default)]
+        struct Received(Vec<KeyboardInput>);
+        let build = || {
+            let mut app = App::new();
+            app.add_plugins((
+                MinimalPlugins,
+                bevy::input::InputPlugin,
+                bevy::window::WindowPlugin::default(),
+            ))
+            .init_resource::<Received>()
+            .add_systems(
+                Update,
+                |mut input: MessageReader<KeyboardInput>, mut received: ResMut<Received>| {
+                    received.0.extend(input.read().cloned())
+                },
+            );
+            app
+        };
+        let explorer = Explorer::new(1).with_invariant("key delivered", |world| {
+            if let [press, release] = world.resource::<Received>().0.as_slice() {
+                assert_eq!(
+                    (press.state, release.state),
+                    (ButtonState::Pressed, ButtonState::Released)
+                );
+                for input in [press, release] {
+                    assert_eq!(input.key_code, KeyCode::KeyA);
+                    assert_eq!(input.logical_key, Key::Character("λ".into()));
+                    assert!(!input.repeat && input.text.is_none());
+                }
+                return Err("observed both edges".into());
+            }
+            Ok(())
+        });
+        let failure = explorer
+            .run_with(build, |_, actions| {
+                actions.push(action.clone());
+                Ok(())
+            })
+            .unwrap()
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("key.ron");
+        failure.save(&path).unwrap();
+        let saved = Counterexample::load(path).unwrap();
+        assert_eq!(saved.trace, [action]);
+        assert_eq!(saved.phase, Phase::Release);
+        assert!(matches!(
+            explorer.checking(&[]).reproduce(build, &saved).unwrap(),
+            Reproduction::Reproduced
+        ));
     }
 
     #[test]

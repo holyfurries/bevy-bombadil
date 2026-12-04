@@ -116,7 +116,10 @@ fn settings_app() -> App {
 #[test]
 fn keyboard_menu_shrinks_to_tab_enter_and_reproduces_from_disk() {
     use bevy::{
-        input::{ButtonState, keyboard::KeyboardInput},
+        input::{
+            ButtonState,
+            keyboard::{Key, KeyboardInput},
+        },
         input_focus::{
             FocusedInput, InputDispatchPlugin,
             tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin},
@@ -165,9 +168,13 @@ fn keyboard_menu_shrinks_to_tab_enter_and_reproduces_from_disk() {
                 }
             });
     let keys = [
-        Action::KeyPress { key: MenuKey::Tab },
         Action::KeyPress {
-            key: MenuKey::Enter,
+            key_code: KeyCode::Tab,
+            logical_key: Key::Tab,
+        },
+        Action::KeyPress {
+            key_code: KeyCode::Enter,
+            logical_key: Key::Enter,
         },
     ];
     let failure = explorer

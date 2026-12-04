@@ -16,7 +16,7 @@ const MAX_TRACE_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Serialize, Deserialize)]
 enum TraceFile<T> {
     V1(T),
-    V2(T),
+    V3(T),
 }
 
 impl Counterexample {
@@ -26,7 +26,7 @@ impl Counterexample {
             && self.phase == other.phase
     }
 
-    fn requires_v2(&self) -> bool {
+    fn requires_v3(&self) -> bool {
         self.trace
             .iter()
             .any(|action| matches!(action, crate::Action::KeyPress { .. }))
@@ -36,8 +36,8 @@ impl Counterexample {
     /// directory must exist. Both reading and writing support files up to 8 MiB.
     pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref();
-        let artifact = if self.requires_v2() {
-            TraceFile::V2(self)
+        let artifact = if self.requires_v3() {
+            TraceFile::V3(self)
         } else {
             TraceFile::V1(self)
         };
@@ -59,7 +59,7 @@ impl Counterexample {
         Ok(())
     }
 
-    /// Load a V1 or V2 failure. Unknown versions and malformed or oversized files are rejected.
+    /// Load a V1 or V3 failure. V2 used the retired menu-key format. Unknown versions and malformed or oversized files are rejected.
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let mut data = Vec::new();
         File::open(path)?
@@ -74,11 +74,11 @@ impl Counterexample {
         match ron::de::from_bytes::<TraceFile<Self>>(&data)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
         {
-            TraceFile::V1(failure) if failure.requires_v2() => Err(io::Error::new(
+            TraceFile::V1(failure) if failure.requires_v3() => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "keyboard input requires a V2 trace",
+                "keyboard input requires a V3 trace",
             )),
-            TraceFile::V1(failure) | TraceFile::V2(failure) => Ok(failure),
+            TraceFile::V1(failure) | TraceFile::V3(failure) => Ok(failure),
         }
     }
 }
@@ -148,7 +148,7 @@ mod tests {
         assert!(
             matches!(explorer.checking(&[]).reproduce(App::new, &expected).unwrap(), Reproduction::DifferentViolation(actual) if actual.invariant == "other")
         );
-        std::fs::write(&path, v1.replace("V1", "V3")).unwrap();
+        std::fs::write(&path, v1.replace("V1", "V2")).unwrap();
         assert_eq!(
             Counterexample::load(&path).unwrap_err().kind(),
             io::ErrorKind::InvalidData

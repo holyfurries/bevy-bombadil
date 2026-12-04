@@ -1,5 +1,6 @@
+use bevy::input::keyboard::Key;
 use bevy::{input::InputPlugin, prelude::*, window::WindowPlugin};
-use bevy_bombadil::{Action, Explorer, MenuKey};
+use bevy_bombadil::{Action, Explorer};
 
 // A headless consumer. No renderer, UI nodes, asset server, or game-specific types.
 fn main() -> Result<(), String> {
@@ -15,7 +16,14 @@ fn main() -> Result<(), String> {
                 }
             });
     let failure = explorer.run_with(build_app, |_, actions| {
-        actions.extend([MenuKey::Tab, MenuKey::Escape].map(|key| Action::KeyPress { key }));
+        actions.extend(
+            [(KeyCode::Tab, Key::Tab), (KeyCode::Escape, Key::Escape)].map(
+                |(key_code, logical_key)| Action::KeyPress {
+                    key_code,
+                    logical_key,
+                },
+            ),
+        );
         Ok(())
     })?;
     if let Some(failure) = failure {

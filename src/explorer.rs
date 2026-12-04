@@ -4,15 +4,15 @@ pub use campaign::{CampaignReport, SavedViolation};
 use crate::temporal::{Monitor, PendingResponse, ResponseWithin};
 use bevy::{
     camera::RenderTarget,
-    input::{
-        ButtonState,
-        keyboard::{Key, KeyboardInput},
-    },
     picking::pointer::{Location, PointerAction, PointerId, PointerInput, PointerLocation},
     prelude::*,
     window::PrimaryWindow,
 };
 use bevy::{ui::Pressed, ui_widgets::Button};
+use bevy_input::{
+    ButtonState,
+    keyboard::{Key, KeyboardInput},
+};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -38,14 +38,6 @@ impl Rng {
     }
 }
 
-/// Menu navigation keys supported by the keyboard driver.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum MenuKey {
-    Escape,
-    Tab,
-    Enter,
-}
-
 /// A single UI action recorded in an exploration trace.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,7 +47,7 @@ pub enum Action {
     /// Move, press, then release the primary mouse button at logical primary-window pixels.
     PointerClick { position: UVec2 },
     /// Primary-window key press and release, each followed by one update.
-    KeyPress { key: MenuKey },
+    KeyPress { key_code: KeyCode, logical_key: Key },
     /// Advance one frame without clicking.
     Tick,
 }
@@ -67,7 +59,10 @@ impl fmt::Display for Action {
             Self::PointerClick { position } => {
                 write!(f, "PointerClick({}, {})", position.x, position.y)
             }
-            Self::KeyPress { key } => write!(f, "KeyPress({key:?})"),
+            Self::KeyPress {
+                key_code,
+                logical_key,
+            } => write!(f, "KeyPress({key_code:?}, {logical_key:?})"),
             Self::Tick => write!(f, "Tick"),
         }
     }
@@ -478,7 +473,10 @@ impl CheckedExplorer<'_> {
     ) -> Result<Option<Counterexample>, String> {
         match trace.last().expect("execute requires a current action") {
             Action::PointerClick { position } => self.pointer_click(trial, *position, trace),
-            Action::KeyPress { key } => self.key_press(trial, *key, trace),
+            Action::KeyPress {
+                key_code,
+                logical_key,
+            } => self.key_press(trial, *key_code, logical_key, trace),
             Action::Tick => Ok(self.update(trial, Phase::Tick, trace).err()),
             Action::ClickButton { label, .. } => {
                 let buttons = visible_buttons(trial.app.world_mut());
@@ -497,7 +495,8 @@ impl CheckedExplorer<'_> {
     fn key_press(
         &self,
         trial: &mut Trial,
-        key: MenuKey,
+        key_code: KeyCode,
+        logical_key: &Key,
         trace: &[Action],
     ) -> Result<Option<Counterexample>, String> {
         let world = trial.app.world_mut();
@@ -508,11 +507,6 @@ impl CheckedExplorer<'_> {
             .query_filtered::<Entity, (With<Window>, With<PrimaryWindow>)>()
             .single(world)
             .map_err(|_| "expected one primary window")?;
-        let (key_code, logical_key) = match key {
-            MenuKey::Escape => (KeyCode::Escape, Key::Escape),
-            MenuKey::Tab => (KeyCode::Tab, Key::Tab),
-            MenuKey::Enter => (KeyCode::Enter, Key::Enter),
-        };
         for (phase, state) in [
             (Phase::Press, ButtonState::Pressed),
             (Phase::Release, ButtonState::Released),
