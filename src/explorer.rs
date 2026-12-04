@@ -1,3 +1,5 @@
+mod calibration;
+pub use calibration::{ReplayChecks, ReplayCounts};
 mod campaign;
 pub use campaign::{CampaignReport, SavedViolation};
 
@@ -87,6 +89,9 @@ pub struct Counterexample {
     pub invariant: String,
     pub message: String,
     pub trace: Vec<Action>,
+    /// Fresh-app replay evidence, if requested during exploration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_checks: Option<ReplayChecks>,
 }
 
 impl fmt::Display for Counterexample {
@@ -96,6 +101,9 @@ impl fmt::Display for Counterexample {
             "Invariant {:?} failed (seed {}): {}",
             self.invariant, self.seed, self.message
         )?;
+        if let Some(checks) = &self.replay_checks {
+            writeln!(f, "{checks}")?;
+        }
         writeln!(f, "Trace ({} steps, {:?}):", self.trace.len(), self.phase)?;
         for (i, action) in self.trace.iter().enumerate() {
             writeln!(f, "  {}. {action}", i + 1)?;
@@ -111,6 +119,7 @@ pub struct Explorer {
     seed: u64,
     steps: usize,
     invariants: Vec<(String, InvariantFn)>,
+    replay_checks: u8,
 }
 
 impl Explorer {
@@ -119,11 +128,19 @@ impl Explorer {
             seed,
             steps: 25,
             invariants: Vec::new(),
+            replay_checks: 0,
         }
     }
 
     pub fn with_steps(mut self, steps: usize) -> Self {
         self.steps = steps;
+        self
+    }
+
+    /// Require all `attempts` fresh replays to match before shortening a failure
+    /// and again before returning a shortened trace. Zero disables these checks.
+    pub fn with_replay_checks(mut self, attempts: u8) -> Self {
+        self.replay_checks = attempts;
         self
     }
 
@@ -142,6 +159,7 @@ impl Explorer {
             seed: self.seed,
             steps: self.steps,
             invariants: &self.invariants,
+            replay_checks: self.replay_checks,
             properties,
         }
     }
@@ -217,6 +235,7 @@ pub struct CheckedExplorer<'a> {
     seed: u64,
     steps: usize,
     invariants: &'a [(String, InvariantFn)],
+    replay_checks: u8,
     properties: &'a [ResponseWithin],
 }
 
@@ -259,7 +278,7 @@ impl CheckedExplorer<'_> {
         let mut trial = self.trial(build_app(), None);
         let mut trace = Vec::new();
         if let Err(failure) = self.update(&mut trial, Phase::Startup, &trace) {
-            return Verdict::Violated(failure);
+            return Verdict::Violated(self.finalize_failure(&build_app, failure));
         }
         let mut rng = Rng::new(self.seed);
         for _ in 0..self.steps {
@@ -274,7 +293,7 @@ impl CheckedExplorer<'_> {
                 None => Action::Tick,
             });
             if let Err(failure) = self.step(&mut trial, target.map(|b| b.0), &trace) {
-                return Verdict::Violated(self.shrink(&build_app, failure));
+                return Verdict::Violated(self.finalize_failure(&build_app, failure));
             }
         }
         self.finish(&trial)
@@ -330,7 +349,9 @@ impl CheckedExplorer<'_> {
         let mut trace = Vec::new();
         let mut candidates = Vec::new();
         if let Err(failure) = self.update(&mut trial, Phase::Startup, &trace) {
-            return Ok(Verdict::Violated(failure));
+            return Ok(Verdict::Violated(
+                self.finalize_failure(&build_app, failure),
+            ));
         }
         let mut rng = Rng::new(self.seed);
         for _ in 0..self.steps {
@@ -340,7 +361,9 @@ impl CheckedExplorer<'_> {
             let index = rng.below(candidates.len());
             trace.push(candidates.swap_remove(index));
             if let Some(failure) = self.execute(&mut trial, &trace)? {
-                return Ok(Verdict::Violated(self.shrink(&build_app, failure)));
+                return Ok(Verdict::Violated(
+                    self.finalize_failure(&build_app, failure),
+                ));
             }
         }
         Ok(self.finish(&trial))
@@ -420,6 +443,7 @@ impl CheckedExplorer<'_> {
                     seed: self.seed,
                     phase,
                     invariant: name.clone(),
+                    replay_checks: None,
                     message,
                     trace: trace.to_vec(),
                 });
@@ -431,6 +455,7 @@ impl CheckedExplorer<'_> {
                     seed: self.seed,
                     phase,
                     invariant: property.name.clone(),
+                    replay_checks: None,
                     message,
                     trace: trace.to_vec(),
                 });

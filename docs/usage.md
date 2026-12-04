@@ -27,6 +27,12 @@ If a system only reads `Pressed`, `run` can set that marker directly without lay
 
 For a rule like “acknowledge the request within 30 updates,” include a `ResponseWithin` property. Deadlines count updates, not actions: a wait advances one update, a key press two, and a pointer click three. If the run ends before a deadline, the campaign reports the obligation as pending rather than passed or failed.
 
+## Check for flaky failures
+
+Set `Explorer::new(seed).with_replay_checks(3)` to replay each discovered failure three times on fresh apps before shrinking. All three must reproduce the first violation at the same step and phase, with the same property name and diagnostic. If any replay disagrees or cannot execute the inputs, the explorer keeps the original trace. If shrinking finds a shorter candidate, the explorer checks it three times too. A failed confirmation also leaves the original trace intact.
+
+`failure.replay_checks` records how many runs matched, produced another violation, had no violation, or could not execute. Campaign reports and saved failures include these counts. They describe the observed trials, not a guarantee about future runs. Extra replays are off by default.
+
 ## Reproduce and inspect a failure
 
 A campaign saves failures automatically. For a single run, call `failure.save(path)`. Load the trace with `Counterexample::load(path)` and call `checked.reproduce(build_app, &saved)` with the same properties. The result distinguishes the expected violation, a different violation, and no violation. An error means an input could not be executed.

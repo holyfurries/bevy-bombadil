@@ -1,4 +1,4 @@
-use super::{Action, CheckedExplorer, PendingResponse, Verdict};
+use super::{Action, CheckedExplorer, PendingResponse, ReplayChecks, Verdict};
 use bevy::prelude::{App, World};
 use std::{
     fs,
@@ -17,6 +17,7 @@ pub struct CampaignReport {
 pub struct SavedViolation {
     pub seed: u64,
     pub property: String,
+    pub replay_checks: Option<ReplayChecks>,
     pub path: PathBuf,
 }
 
@@ -60,6 +61,7 @@ impl CheckedExplorer<'_> {
                     report.violations.push(SavedViolation {
                         seed,
                         property: failure.invariant,
+                        replay_checks: failure.replay_checks,
                         path,
                     });
                 }

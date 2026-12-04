@@ -63,7 +63,8 @@ pub use temporal::{PendingResponse, ResponseWithin};
 pub use trace::Reproduction;
 
 pub use explorer::{
-    Action, CheckedExplorer, Counterexample, Explorer, Phase, Verdict, button_centers,
+    Action, CheckedExplorer, Counterexample, Explorer, Phase, ReplayChecks, ReplayCounts, Verdict,
+    button_centers,
 };
 
 #[cfg(test)]
@@ -211,6 +212,7 @@ mod tests {
     fn explorer_finds_and_shrinks_counterexample() {
         let explorer = Explorer::new(1)
             .with_steps(10)
+            .with_replay_checks(3)
             .with_invariant("all_ui", invariants::check_all)
             .with_invariant("counter_below_3", |world| {
                 let n = world.resource::<Counter>().0;
@@ -238,7 +240,23 @@ mod tests {
                 .iter()
                 .all(|a| matches!(a, Action::ClickButton { .. }))
         );
-        let repeated = explorer.replay(build_app, &err.trace).unwrap().unwrap();
+        let counts = ReplayCounts {
+            matched: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            err.replay_checks,
+            Some(ReplayChecks {
+                original: counts,
+                shortened: Some(counts)
+            })
+        );
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("confirmed.ron");
+        err.save(&path).unwrap();
+        let saved = Counterexample::load(path).unwrap();
+        assert_eq!(saved.replay_checks, err.replay_checks);
+        let repeated = explorer.replay(build_app, &saved.trace).unwrap().unwrap();
         assert_eq!(repeated.message, err.message);
         assert_eq!(repeated.phase, Phase::Press);
 
