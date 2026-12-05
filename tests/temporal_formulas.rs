@@ -14,6 +14,48 @@ fn frame(n: u32) -> Formula {
 }
 
 #[test]
+fn eventually_matches_a_complete_acceptance_receipt_pair() {
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+    let step = Duration::from_millis(100);
+    let build = || {
+        let mut app = app();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(step));
+        app
+    };
+    let ticks = vec![Action::Tick; 5];
+    for (receipt_frame, passes) in [(5, true), (2, false), (6, false)] {
+        let accepted = Formula::now(|w| matches!(w.resource::<Frame>().0, 2 | 3 | 4));
+        let properties = [accepted
+            .and(frame(receipt_frame).next())
+            .eventually_holds()
+            .within(step * 4)
+            .always_when("receipt follows acceptance", |w| {
+                w.resource::<Frame>().0 == 1
+            })];
+        let explorer = Explorer::new(42);
+        let checked = explorer.checking(&properties);
+        // No receipt followed the first acceptance. A later attempt is still live.
+        assert!(matches!(
+            checked.replay(build, &ticks[..3]).unwrap(),
+            Verdict::Pending(_)
+        ));
+        match checked.replay(build, &ticks).unwrap() {
+            Verdict::Passed if passes => (),
+            Verdict::Violated(f) if !passes => {
+                assert_eq!(f.trace.len(), 4);
+                assert!(matches!(
+                    checked.reproduce(build, &f).unwrap(),
+                    Reproduction::Reproduced
+                ));
+            }
+            other => panic!("unexpected receipt verdict: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn confirmations_use_each_submitted_name_not_the_current_draft() {
     use bevy::time::TimeUpdateStrategy;
     use bevy_bombadil::TemporalProperty;

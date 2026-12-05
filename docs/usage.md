@@ -172,6 +172,18 @@ let checked = explorer.checking(&properties);
 
 `Formula::eventually(predicate)` accepts a witness on the current update or any later update. For example, `Formula::eventually(saved).always_when("save completes", requested)` starts waiting when `requested` holds. Use `.next()` on the eventual formula if the request update itself must not count. Compose it with `and` or `or` as usual.
 
+Use `.eventually_holds()` to search for a whole formula rather than a single predicate. For example, this requires an acceptance followed by a receipt on the very next update, with the **pair** completed within five game seconds of submission:
+
+```rust
+let property = Formula::now(accepted)
+    .and(Formula::now(receipt_visible).next())
+    .eventually_holds()
+    .within(Duration::from_secs(5))
+    .always_when("receipt follows acceptance", submitted);
+```
+
+The search starts an attempt each update, including the submission update. An acceptance without its receipt does not end the search: a later pair can still satisfy it. `Formula::eventually(predicate)` remains shorthand for `Formula::now(predicate).eventually_holds()`.
+
 A finite trace that ends before a witness is **pending**, not a failure. `PendingResponse::updates_remaining` is `Some(n)` when there is a finite update-count bound and `None` otherwise. Identical outstanding formula checks share one pending entry: one future observation would satisfy them all. For a hard deadline or separate acknowledgments per request ID, use `ResponseWithin::new` or `ResponseWithin::keyed` instead.
 
 ### Bound a formula by gameplay time

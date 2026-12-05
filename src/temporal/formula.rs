@@ -8,7 +8,7 @@ pub struct Formula(Rc<Node>);
 
 enum Node {
     Now(Box<dyn Fn(&World) -> bool>),
-    Eventually(Box<dyn Fn(&World) -> bool>),
+    Eventually(Formula),
     Next(Formula),
     Within(Duration, Formula),
     Binary(Operator, Formula, Formula),
@@ -27,7 +27,16 @@ impl Formula {
     /// True if the predicate holds now or on any later update. An unfinished
     /// search is pending, not a violation, even at the end of a fuzz run.
     pub fn eventually(predicate: impl Fn(&World) -> bool + 'static) -> Self {
-        Self(Rc::new(Node::Eventually(Box::new(predicate))))
+        Self::now(predicate).eventually_holds()
+    }
+    /// Search for a starting update on which this entire formula holds. Attempts
+    /// may overlap. One failed attempt does not rule out a later witness.
+    pub fn eventually_holds(self) -> Self {
+        if matches!(self.0.as_ref(), Node::Eventually(_)) {
+            self
+        } else {
+            Self(Rc::new(Node::Eventually(self)))
+        }
     }
     /// Evaluate this formula starting exactly one update later, never on this update.
     pub fn next(self) -> Self {
@@ -69,12 +78,8 @@ impl Formula {
     fn evaluate(&self, world: &World) -> Result<Evaluation, String> {
         Ok(match self.0.as_ref() {
             Node::Now(predicate) => Evaluation::Known(predicate(world)),
-            Node::Eventually(predicate) => {
-                if predicate(world) {
-                    Evaluation::Known(true)
-                } else {
-                    Evaluation::Later(self.clone())
-                }
+            Node::Eventually(body) => {
+                Evaluation::search(body, std::iter::once_with(|| body.evaluate(world)))?
             }
             Node::Next(formula) => Evaluation::Later(formula.clone()),
             Node::Within(limit, formula) => {
@@ -112,6 +117,7 @@ enum Evaluation {
     Known(bool),
     Later(Formula),
     Deadline(Duration, Box<Self>),
+    Search { body: Formula, attempts: Vec<Self> },
     Binary(Operator, Box<(Self, Self)>),
 }
 
@@ -134,6 +140,27 @@ impl Operator {
 }
 
 impl Evaluation {
+    fn search(
+        body: &Formula,
+        results: impl Iterator<Item = Result<Self, String>>,
+    ) -> Result<Self, String> {
+        let mut attempts = Vec::new();
+        for result in results {
+            match result? {
+                Self::Known(true) => return Ok(Self::Known(true)),
+                Self::Known(false) => (),
+                attempt if !attempts.iter().any(|old: &Self| old.same_future(&attempt)) => {
+                    attempts.push(attempt)
+                }
+                _ => (),
+            }
+        }
+        Ok(Self::Search {
+            body: body.clone(),
+            attempts,
+        })
+    }
+
     fn bounded(self, deadline: Duration, now: Duration) -> Self {
         match self {
             Self::Known(_) => self,
@@ -146,6 +173,13 @@ impl Evaluation {
         match self {
             Self::Known(_) => Ok(self),
             Self::Later(f) => f.evaluate(world),
+            Self::Search { body, attempts } => {
+                let existing = attempts.into_iter().map(|a| a.advance(world));
+                Self::search(
+                    &body,
+                    existing.chain(std::iter::once_with(|| body.evaluate(world))),
+                )
+            }
             Self::Deadline(deadline, rest) => {
                 let now = virtual_now(world)?;
                 if now > deadline {
@@ -165,6 +199,20 @@ impl Evaluation {
             (Self::Deadline(a, left), Self::Deadline(b, right)) => {
                 a == b && left.same_future(right)
             }
+            (
+                Self::Search {
+                    body: a,
+                    attempts: left,
+                },
+                Self::Search {
+                    body: b,
+                    attempts: right,
+                },
+            ) => {
+                Rc::ptr_eq(&a.0, &b.0)
+                    && left.len() == right.len()
+                    && left.iter().zip(right).all(|(a, b)| a.same_future(b))
+            }
             (Self::Later(left), Self::Later(right)) => Rc::ptr_eq(&left.0, &right.0),
             (Self::Binary(a, left), Self::Binary(b, right)) => {
                 a == b && left.0.same_future(&right.0) && left.1.same_future(&right.1)
@@ -175,6 +223,7 @@ impl Evaluation {
     fn remaining(&self) -> Option<u32> {
         match self {
             Self::Known(_) => Some(0),
+            Self::Search { .. } => None,
             Self::Later(f) => f.horizon()?.checked_add(1),
             Self::Deadline(_, rest) => rest.remaining(),
             Self::Binary(_, pair) => Some(pair.0.remaining()?.max(pair.1.remaining()?)),
