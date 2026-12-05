@@ -1,16 +1,17 @@
 use super::{Monitor, PendingResponse, Rule, TemporalProperty};
 use bevy::prelude::World;
 
-/// A finite-horizon formula over completed Bevy updates. Predicates should be pure.
+/// A temporal formula over completed Bevy updates. Predicates should be pure.
 pub struct Formula(Node);
 
 enum Node {
     Now(Box<dyn Fn(&World) -> bool>),
+    Eventually(Box<dyn Fn(&World) -> bool>),
     Next(Box<Formula>),
     Binary(Operator, Box<Formula>, Box<Formula>),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Operator {
     And,
     Or,
@@ -19,6 +20,11 @@ enum Operator {
 impl Formula {
     pub fn now(predicate: impl Fn(&World) -> bool + 'static) -> Self {
         Self(Node::Now(Box::new(predicate)))
+    }
+    /// True if the predicate holds now or on any later update. An unfinished
+    /// search is pending, not a violation, even at the end of a fuzz run.
+    pub fn eventually(predicate: impl Fn(&World) -> bool + 'static) -> Self {
+        Self(Node::Eventually(Box::new(predicate)))
     }
     /// Evaluate this formula starting exactly one update later, never on this update.
     pub fn next(self) -> Self {
@@ -55,6 +61,13 @@ impl Formula {
     fn evaluate(&self, world: &World) -> Evaluation<'_> {
         match &self.0 {
             Node::Now(predicate) => Evaluation::Known(predicate(world)),
+            Node::Eventually(predicate) => {
+                if predicate(world) {
+                    Evaluation::Known(true)
+                } else {
+                    Evaluation::Later(self)
+                }
+            }
             Node::Next(formula) => Evaluation::Later(formula),
             Node::Binary(op, left, right) => {
                 op.combine(left.evaluate(world), || right.evaluate(world))
@@ -62,17 +75,17 @@ impl Formula {
         }
     }
 
-    fn horizon(&self) -> u32 {
+    fn horizon(&self) -> Option<u32> {
         match &self.0 {
-            Node::Now(_) => 0,
-            Node::Next(f) => 1 + f.horizon(),
-            Node::Binary(_, a, b) => a.horizon().max(b.horizon()),
+            Node::Now(_) => Some(0),
+            Node::Eventually(_) => None,
+            Node::Next(f) => f.horizon()?.checked_add(1),
+            Node::Binary(_, a, b) => Some(a.horizon()?.max(b.horizon()?)),
         }
     }
 }
 
-// Keep only undecided branches, not past Worlds. Obligations cannot outlive
-// the maximum number of nested Next nodes on any path through the formula.
+// Keep undecided branches, not past Worlds. Later points into the immutable spec.
 enum Evaluation<'a> {
     Known(bool),
     Later(&'a Formula),
@@ -108,11 +121,20 @@ impl<'a> Evaluation<'a> {
             }
         }
     }
-    fn remaining(&self) -> u32 {
+    fn same_future(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Later(left), Self::Later(right)) => std::ptr::eq(*left, *right),
+            (Self::Binary(a, left), Self::Binary(b, right)) => {
+                a == b && left.0.same_future(&right.0) && left.1.same_future(&right.1)
+            }
+            _ => false,
+        }
+    }
+    fn remaining(&self) -> Option<u32> {
         match self {
-            Self::Known(_) => 0,
-            Self::Later(f) => 1 + f.horizon(),
-            Self::Binary(_, pair) => pair.0.remaining().max(pair.1.remaining()),
+            Self::Known(_) => Some(0),
+            Self::Later(f) => f.horizon()?.checked_add(1),
+            Self::Binary(_, pair) => Some(pair.0.remaining()?.max(pair.1.remaining()?)),
         }
     }
 }
@@ -126,33 +148,36 @@ impl<G: Fn(&World) -> bool> Rule for Guarded<G> {
         Box::new(FormulaMonitor {
             spec: self,
             pending: Vec::new(),
+            previous: Vec::new(),
         })
     }
 }
 struct FormulaMonitor<'a, G> {
     spec: &'a Guarded<G>,
     pending: Vec<Evaluation<'a>>,
+    previous: Vec<Evaluation<'a>>,
 }
 impl<G: Fn(&World) -> bool> Monitor for FormulaMonitor<'_, G> {
     fn observe(&mut self, world: &World) -> Result<(), String> {
-        let mut failed = false;
-        self.pending.retain_mut(|old| {
-            let next = std::mem::replace(old, Evaluation::Known(true)).advance(world);
-            failed |= matches!(next, Evaluation::Known(false));
-            *old = next;
-            !matches!(old, Evaluation::Known(_))
-        });
-        if !failed && (self.spec.guard)(world) {
-            match self.spec.formula.evaluate(world) {
-                Evaluation::Known(passed) => failed = !passed,
-                obligation => self.pending.push(obligation),
+        std::mem::swap(&mut self.previous, &mut self.pending);
+        let existing = self.previous.drain(..).map(|old| old.advance(world));
+        let fresh = std::iter::once_with(|| {
+            (self.spec.guard)(world).then(|| self.spec.formula.evaluate(world))
+        })
+        .flatten();
+        for result in existing.chain(fresh) {
+            match result {
+                Evaluation::Known(false) => return Err("temporal formula is false".into()),
+                Evaluation::Known(true) => (),
+                // Identical residual checks need the same future witness. Coalesce even
+                // when older, previously distinct branches have just converged.
+                obligation if !self.pending.iter().any(|p| p.same_future(&obligation)) => {
+                    self.pending.push(obligation)
+                }
+                _ => (),
             }
         }
-        if failed {
-            Err("temporal formula is false".into())
-        } else {
-            Ok(())
-        }
+        Ok(())
     }
     fn pending(&self, property: &str, out: &mut Vec<PendingResponse>) {
         out.extend(self.pending.iter().map(|p| PendingResponse {

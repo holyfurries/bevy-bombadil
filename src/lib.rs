@@ -52,7 +52,7 @@
 //!     app.insert_resource(Save { requested: true, acknowledged: false });
 //!     app
 //! });
-//! assert!(matches!(verdict, Verdict::Pending(p) if p[0].updates_remaining == 1));
+//! assert!(matches!(verdict, Verdict::Pending(p) if p[0].updates_remaining == Some(1)));
 //! ```
 
 pub mod explorer;

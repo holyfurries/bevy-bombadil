@@ -145,7 +145,13 @@ let properties = [property];
 let checked = explorer.checking(&properties);
 ```
 
-`always_when` starts an independent check on **each** update where its guard is true, including startup. Earlier checks still run if the guard becomes false. Use `always(name)` without a guard. Compose formulas with `and`, `or`, and nested `next`. A known false conjunct or true disjunct decides the result immediately. Otherwise, if the trace ends too soon, `Verdict::Pending` reports each outstanding check and how many more updates it can need. These finite-horizon formulas can be registered alongside `ResponseWithin` rules.
+`always_when` starts an independent check on **each** update where its guard is true, including startup. Earlier checks still run if the guard becomes false. Use `always(name)` without a guard. Compose formulas with `and`, `or`, and nested `next`. A known false conjunct or true disjunct decides the result immediately. Otherwise, if the trace ends too soon, `Verdict::Pending` reports each outstanding check and how many more updates it can need. Formulas can be registered alongside `ResponseWithin` rules.
+
+### Wait for a condition without a deadline
+
+`Formula::eventually(predicate)` accepts a witness on the current update or any later update. For example, `Formula::eventually(saved).always_when("save completes", requested)` starts waiting when `requested` holds. Use `.next()` on the eventual formula if the request update itself must not count. Compose it with `and` or `or` as usual.
+
+A finite trace that ends before a witness is **pending**, not a failure. `PendingResponse::updates_remaining` is `None` for an unbounded wait and `Some(n)` for a finite horizon. Identical outstanding formula checks share one pending entry: one future observation would satisfy them all. For a hard deadline or separate acknowledgments per request ID, use `ResponseWithin::new` or `ResponseWithin::keyed` instead.
 
 ## Check for flaky failures
 

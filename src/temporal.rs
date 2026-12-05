@@ -70,7 +70,8 @@ impl TemporalProperty {
 pub struct PendingResponse {
     pub property: String,
     pub key: Option<String>,
-    pub updates_remaining: u32,
+    /// Maximum further updates needed, or `None` if the formula has no deadline.
+    pub updates_remaining: Option<u32>,
 }
 
 trait Rule {
@@ -153,7 +154,7 @@ where
                 .map(|(key, &updates_remaining)| PendingResponse {
                     property: property.to_owned(),
                     key: (self.rule.label)(key),
-                    updates_remaining,
+                    updates_remaining: Some(updates_remaining),
                 }),
         );
     }

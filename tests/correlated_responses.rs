@@ -62,7 +62,7 @@ fn an_acknowledgment_only_discharges_its_own_request() {
     let pending = |id: &str, updates_remaining| PendingResponse {
         property: "acknowledge request".into(),
         key: Some(id.into()),
-        updates_remaining,
+        updates_remaining: Some(updates_remaining),
     };
     assert!(
         matches!(checked.replay(app, &trace[..2]).unwrap(), Verdict::Pending(p) if p == [pending("A", 3), pending("B", 5)])

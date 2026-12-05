@@ -615,7 +615,7 @@ fn settings_response_deadline_counts_updates_and_resets_for_replay() {
     );
     let prefix = &failure.trace[..31];
     assert!(
-        matches!(checked.replay(|| build(false), prefix).unwrap(), Verdict::Pending(p) if p == [PendingResponse { property: "apply acknowledged".into(), key: None, updates_remaining: 1 }])
+        matches!(checked.replay(|| build(false), prefix).unwrap(), Verdict::Pending(p) if p == [PendingResponse { property: "apply acknowledged".into(), key: None, updates_remaining: Some(1) }])
     );
     assert!(
         matches!(checked.replay(|| build(false), &failure.trace).unwrap(), Verdict::Violated(replay) if replay.message == failure.message && replay.phase == Phase::Tick)
