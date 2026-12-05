@@ -70,7 +70,7 @@ impl TemporalProperty {
 pub struct PendingResponse {
     pub property: String,
     pub key: Option<String>,
-    /// Maximum further updates needed, or `None` if the formula has no deadline.
+    /// Maximum further updates needed, or `None` if there is no update-count bound (including a virtual-time-only deadline).
     pub updates_remaining: Option<u32>,
 }
 

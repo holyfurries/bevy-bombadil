@@ -14,6 +14,57 @@ fn frame(n: u32) -> Formula {
 }
 
 #[test]
+fn virtual_time_deadlines_pause_and_include_only_on_time_witnesses() {
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+    let build = || {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )))
+            .init_resource::<Frame>()
+            .add_systems(
+                Update,
+                |mut frame: ResMut<Frame>, mut clock: ResMut<Time<Virtual>>| {
+                    frame.0 += 1;
+                    match frame.0 {
+                        1 => clock.pause(),
+                        5 => clock.unpause(),
+                        _ => (),
+                    }
+                },
+            );
+        app
+    };
+    let explorer = Explorer::new(1);
+    let ticks = vec![Action::Tick; 6];
+    for (limit_ms, witness_frame, passes) in [(200, 7, true), (200, 8, false), (150, 7, false)] {
+        let properties = [
+            Formula::eventually(move |w| w.resource::<Frame>().0 == witness_frame)
+                .or(Formula::eventually(|_| false))
+                .within(Duration::from_millis(limit_ms))
+                .always_when("resolved in time", |w| w.resource::<Frame>().0 == 1),
+        ];
+        let checked = explorer.checking(&properties);
+        assert!(
+            matches!(checked.replay(build, &ticks[..5]).unwrap(), Verdict::Pending(p) if p.len() == 1 && p[0].updates_remaining.is_none())
+        );
+        match checked.replay(build, &ticks).unwrap() {
+            Verdict::Passed if passes => (),
+            Verdict::Violated(failure) if !passes => {
+                assert_eq!(failure.trace, ticks);
+                assert!(matches!(
+                    checked.reproduce(build, &failure).unwrap(),
+                    Reproduction::Reproduced
+                ));
+            }
+            other => panic!("unexpected deadline verdict: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn nested_next_checks_overlap_and_replay_on_fresh_monitors() {
     let properties = [frame(3)
         .next()

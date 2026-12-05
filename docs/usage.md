@@ -172,7 +172,20 @@ let checked = explorer.checking(&properties);
 
 `Formula::eventually(predicate)` accepts a witness on the current update or any later update. For example, `Formula::eventually(saved).always_when("save completes", requested)` starts waiting when `requested` holds. Use `.next()` on the eventual formula if the request update itself must not count. Compose it with `and` or `or` as usual.
 
-A finite trace that ends before a witness is **pending**, not a failure. `PendingResponse::updates_remaining` is `None` for an unbounded wait and `Some(n)` for a finite horizon. Identical outstanding formula checks share one pending entry: one future observation would satisfy them all. For a hard deadline or separate acknowledgments per request ID, use `ResponseWithin::new` or `ResponseWithin::keyed` instead.
+A finite trace that ends before a witness is **pending**, not a failure. `PendingResponse::updates_remaining` is `Some(n)` when there is a finite update-count bound and `None` otherwise. Identical outstanding formula checks share one pending entry: one future observation would satisfy them all. For a hard deadline or separate acknowledgments per request ID, use `ResponseWithin::new` or `ResponseWithin::keyed` instead.
+
+### Bound a formula by gameplay time
+
+Use `.within(Duration)` on a formula to set an inclusive deadline starting when that formula begins evaluation. For example:
+
+```rust
+let property = Formula::eventually(success)
+    .or(Formula::eventually(error))
+    .within(std::time::Duration::from_secs(5))
+    .always_when("request resolves in five game seconds", requested);
+```
+
+This reads Bevy’s `Time<Virtual>` after each app update. Pausing the clock suspends the deadline, not predicate sampling. A witness exactly at the deadline passes. A witness first seen after it is too late. A trace that ends earlier is pending. `within` bounds how long a formula can remain undecided: it does not retry an already false `now(predicate)`. A timed property requires `Time<Virtual>` (normally installed by `TimePlugin`). For reproducible headless replays, use `TimeUpdateStrategy::ManualDuration` to advance time deterministically. Fuzz and shrink time budgets still use wall time.
 
 ## Check for flaky failures
 
