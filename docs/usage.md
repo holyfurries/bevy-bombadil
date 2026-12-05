@@ -207,11 +207,18 @@ For expensive headless replays, use `shrink_parallel(parallelism, time_limit, in
 
 ## Keep the original discovery timeline for offline inspection
 
-For campaigns or timed fuzzing, configure the explorer with `with_failure_reports([Observation::new("selection", |w| w.resource::<Selection>().0)])`. Each failing seed produces two sibling files: `seed-N.original.txt` (the discovery timeline) and `seed-N.ron` (the reproducer). Passing, pending, and interrupted runs publish neither. For `fuzz_parallel`, configure observations inside the worker factory; each worker writes to its own directory. Reports are off by default. Use `with_failure_reports([])` to record actions and phases without named values.
+For campaigns or timed fuzzing, configure the explorer with `with_failure_reports([Observation::new("selection", |w| w.resource::<Selection>().0)])`. Each failing seed produces two sibling files: `seed-N.trace.bin` (the original discovery states) and `seed-N.ron` (the reproducer). Passing, pending, and interrupted runs publish neither. For `fuzz_parallel`, configure observations inside the worker factory; each worker writes to its own directory. Reports are off by default. Use `with_failure_reports([])` to record actions and phases without named values.
 
-For a fixed-step generated run, replace `checked.run_with(build_app, generate)` with `checked.run_with_report(build_app, generate, &observations, "original.txt")`. The report records the seed, startup, every completed update through the first violation, the actions and phases, changes to your named observations, and the original failure diagnostic. Observations run immediately after an update, before properties are checked. Only include values you intend to share in CI artifacts.
+For a fixed-step generated run, replace `checked.run_with(build_app, generate)` with `checked.run_with_report(build_app, generate, &observations, "trace.bin")`. The report records the seed, startup, every completed update through the first violation, the actions and phases, changes to your named observations, and the original failure diagnostic. Observations run immediately after an update, before properties are checked. Only include values you intend to share in CI artifacts.
 
-The parent directory must exist. A report is published only for a violation and never overwrites an existing file. On `Verdict::Violated(failure)`, save `failure.save("short.ron")` as usual. Upload both artifacts: open `original.txt` in any text viewer to see **what discovery observed**, even if the app has changed. Replay `short.ron` to see **what the minimized inputs do now**. The two sequences need not have the same length.
+The parent directory must exist. A report is published only for a violation and never overwrites an existing file. On `Verdict::Violated(failure)`, save `failure.save("short.ron")` as usual. Upload both artifacts. To inspect **what discovery observed** without launching the app, render the same binary file as text or export one JSON object per completed update:
+
+```sh
+bevy-bombadil trace trace.bin
+bevy-bombadil trace --json trace.bin | jq 'select(.violation != null)'
+```
+
+From this checkout, use `cargo run --bin bevy-bombadil -- trace --json trace.bin`. JSON strings preserve the original observation values, including newlines. The failing state includes the violation. BB uses upstream Bombadil’s binary trace envelope, checksummed state records, and end marker, with a Bevy-specific driver code and metadata. Use the Bevy reader rather than a browser or terminal reader. The export command rejects incomplete or corrupt traces. Replay `short.ron` separately to see **what the minimized inputs do now**. The two sequences need not have the same length.
 
 ## Reproduce and inspect a failure
 

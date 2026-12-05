@@ -77,7 +77,7 @@ fn discovers_shrinks_and_reproduces_a_serialized_command() {
 fn offline_report_survives_shrinking_and_a_changed_app() {
     use bevy_bombadil::{Observation, Verdict};
     let dir = tempfile::tempdir().unwrap();
-    let report = dir.path().join("discovery.txt");
+    let report = dir.path().join("trace.bin");
     let trace = dir.path().join("short.ron");
     let explorer = explorer();
     let checked = explorer.checking(&[]);
@@ -88,7 +88,7 @@ fn offline_report_survives_shrinking_and_a_changed_app() {
         Ok(())
     };
     let observations = [Observation::new("applied", |w| {
-        w.resource::<Model>().applied
+        format!("{}\nunits", w.resource::<Model>().applied)
     })];
     let Verdict::Violated(failure) = checked
         .run_with_report(app, generate, &observations, &report)
@@ -111,10 +111,37 @@ fn offline_report_survives_shrinking_and_a_changed_app() {
             .unwrap(),
         Reproduction::NoViolation { .. }
     ));
-    let evidence = std::fs::read_to_string(&report).unwrap();
-    assert!(evidence.starts_with("Original discovery (seed 42)\nStartup | applied: 0\n1 Tick Tick\n2 Tick Tick\n3 Tick Tick\n"), "{evidence}");
+    let original = std::fs::read(&report).unwrap();
+    assert!(original.starts_with(b"BMBDTRC\0"));
+    let export = |flags: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_bevy-bombadil"))
+            .arg("trace")
+            .args(flags)
+            .arg(&report)
+            .output()
+            .unwrap()
+    };
+    let json = export(&["--json"]);
+    assert!(json.status.success(), "{:?}", json.stderr);
+    let states: Vec<serde_json::Value> = json
+        .stdout
+        .split(|b| *b == b'\n')
+        .filter(|s| !s.is_empty())
+        .map(|s| serde_json::from_slice(s).unwrap())
+        .collect();
+    let last = states.last().unwrap();
+    assert_eq!(last["step"], states.len() - 1);
+    assert!(states.len() >= 5);
+    assert_eq!(last["phase"], "Custom");
+    assert_eq!(last["action"]["Custom"]["name"], "set_value");
+    assert_eq!(last["changes"][0]["value"], "14\nunits");
+    assert_eq!(last["violation"]["message"], "applied 14");
+    let text = export(&[]);
+    assert!(text.status.success());
+    let evidence = String::from_utf8(text.stdout).unwrap();
+    assert!(evidence.starts_with("Original discovery (seed 42)\nStartup | applied: 0\\nunits\n1 Tick Tick\n2 Tick Tick\n3 Tick Tick\n"), "{evidence}");
     assert!(
-        evidence.contains("Custom | applied: 0 -> 14\nViolation at step "),
+        evidence.contains("Custom | applied: 0\\nunits -> 14\\nunits\nViolation at step "),
         "{evidence}"
     );
     assert!(evidence.ends_with("(Custom): \"valid value\": applied 14\n"));
@@ -123,8 +150,10 @@ fn offline_report_survives_shrinking_and_a_changed_app() {
             .run_with_report(app, generate, &[], &report)
             .is_err()
     );
-    assert_eq!(std::fs::read_to_string(&report).unwrap(), evidence);
-    let unused = dir.path().join("passing.txt");
+    assert_eq!(std::fs::read(&report).unwrap(), original);
+    std::fs::write(&report, &original[..original.len() - 1]).unwrap();
+    assert!(!export(&["--json"]).status.success());
+    let unused = dir.path().join("passing.bin");
     assert!(matches!(
         checked
             .run_with_report(fixed, generate, &[], &unused)

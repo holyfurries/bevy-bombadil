@@ -262,7 +262,14 @@ mod tests {
         let path = directory
             .path()
             .join(format!("worker-0/seed-{}.ron", Rng::new(42).next_u64()));
-        let timeline = std::fs::read_to_string(path.with_extension("original.txt")).unwrap();
+        let mut text = Vec::new();
+        crate::evidence::render_trace(
+            path.with_extension("trace.bin"),
+            crate::evidence::TraceFormat::Text,
+            &mut text,
+        )
+        .unwrap();
+        let timeline = String::from_utf8(text).unwrap();
         assert!(timeline.contains("1 Tick Tick | frame: 1 -> 2\nViolation at step 1 (Tick)"));
         assert_eq!(Counterexample::load(path).unwrap().trace, [Action::Tick]);
     }

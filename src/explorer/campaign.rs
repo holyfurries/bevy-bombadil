@@ -184,7 +184,7 @@ mod tests {
             assert!(
                 !directory
                     .path()
-                    .join(format!("seed-{seed}.original.txt"))
+                    .join(format!("seed-{seed}.trace.bin"))
                     .exists()
             );
         }
@@ -206,8 +206,14 @@ mod tests {
             .unwrap();
         assert!(!swarm.violations.is_empty() && !swarm.pending.is_empty());
         for violation in report.violations.into_iter().chain(swarm.violations) {
-            let timeline =
-                std::fs::read_to_string(violation.path.with_extension("original.txt")).unwrap();
+            let mut text = Vec::new();
+            crate::evidence::render_trace(
+                violation.path.with_extension("trace.bin"),
+                crate::evidence::TraceFormat::Text,
+                &mut text,
+            )
+            .unwrap();
+            let timeline = String::from_utf8(text).unwrap();
             assert!(
                 timeline.starts_with(&format!("Original discovery (seed {})\n", violation.seed))
             );

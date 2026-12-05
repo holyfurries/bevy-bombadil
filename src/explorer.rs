@@ -453,7 +453,7 @@ impl CheckedExplorer<'_> {
         self.run_selecting(build_app, generated_actions(generate))
     }
 
-    /// Like `run_with`, but publish a plain-text report from the original discovery
+    /// Like `run_with`, but publish a binary discovery trace from the original discovery
     /// before shrinking. The parent directory must exist. No report is published
     /// for a passing or pending run, and an existing file is never overwritten.
     pub fn run_with_report(
@@ -523,7 +523,7 @@ impl CheckedExplorer<'_> {
                 .zip(self.failure_observations)
                 .map(|(dir, observations)| {
                     (
-                        dir.join(format!("seed-{}.original.txt", self.seed)),
+                        dir.join(format!("seed-{}.trace.bin", self.seed)),
                         observations,
                     )
                 });
@@ -532,15 +532,16 @@ impl CheckedExplorer<'_> {
                 .as_ref()
                 .map(|(path, observations)| (path.as_path(), *observations))
         });
-        let mut buffer = String::new();
+        let mut states = Vec::new();
         let mut report = capture
             .map(|(path, _)| {
-                crate::inspect::DiscoveryReport::new(path, self.seed)
+                crate::evidence::DiscoveryReport::new(path)
                     .map_err(|e| format!("create report {}: {e}", path.display()))
             })
             .transpose()?;
-        let recorder = capture
-            .map(|(_, observations)| crate::inspect::Recorder::new(observations, &mut buffer));
+        let recorder = capture.map(|(_, observations)| {
+            crate::inspect::Recorder::discovery(observations, self.seed, &mut states)
+        });
         let mut trial = self.trial(build_app(), recorder);
         let mut trace = Vec::new();
         let mut rng = Rng::new(self.seed);
@@ -548,8 +549,8 @@ impl CheckedExplorer<'_> {
         let mut failure = self.update(&mut trial, Phase::Startup, &trace).err();
         loop {
             if let (Some(report), Some(recorder)) = (&mut report, &mut trial.recorder) {
-                report
-                    .flush(recorder)
+                recorder
+                    .flush(report, failure.as_ref())
                     .map_err(|e| format!("write discovery report: {e}"))?;
             }
             if let Some(failure) = failure {
@@ -566,7 +567,7 @@ impl CheckedExplorer<'_> {
                         }
                     }
                     report
-                        .publish(&failure)
+                        .publish()
                         .map_err(|e| format!("publish discovery report: {e}"))?;
                 }
                 return Ok(Verdict::Violated(

@@ -147,97 +147,89 @@ fn write_target(line: &mut String, entity: Entity, (name, window): (Option<&Name
     write!(line, "[{entity:?}]").expect("writing to String");
 }
 
-/// Spool observations during discovery, but publish only a complete failure report.
-pub(crate) struct DiscoveryReport<'a> {
-    file: tempfile::NamedTempFile,
-    path: &'a std::path::Path,
-}
-
-impl<'a> DiscoveryReport<'a> {
-    pub(crate) fn new(path: &'a std::path::Path, seed: u64) -> std::io::Result<Self> {
-        use std::io::Write;
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(std::path::Path::new("."));
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        writeln!(file, "Original discovery (seed {seed})")?;
-        Ok(Self { file, path })
-    }
-
-    pub(crate) fn flush(&mut self, recorder: &mut Recorder<'_>) -> std::io::Result<()> {
-        recorder.flush_to(&mut self.file)
-    }
-
-    pub(crate) fn publish(mut self, failure: &crate::Counterexample) -> std::io::Result<()> {
-        use std::io::Write;
-        writeln!(
-            self.file,
-            "Violation at step {} ({:?}): {:?}: {}",
-            failure.trace.len(),
-            failure.phase,
-            failure.invariant,
-            failure.message.escape_debug()
-        )?;
-        self.file.persist_noclobber(self.path).map_err(|e| {
-            std::io::Error::new(
-                e.error.kind(),
-                format!("{}: {}", self.path.display(), e.error),
-            )
-        })?;
-        Ok(())
-    }
+enum Destination<'a> {
+    Timeline(&'a mut String),
+    Discovery {
+        seed: u64,
+        states: &'a mut Vec<crate::evidence::State>,
+    },
 }
 
 pub(crate) struct Recorder<'a> {
     observations: &'a [Observation<'a>],
     previous: Vec<String>,
-    timeline: &'a mut String,
+    destination: Destination<'a>,
 }
 
 impl<'a> Recorder<'a> {
     pub(crate) fn new(observations: &'a [Observation<'a>], timeline: &'a mut String) -> Self {
         Self {
             observations,
-            previous: Vec::with_capacity(observations.len()),
-            timeline,
+            previous: Vec::new(),
+            destination: Destination::Timeline(timeline),
+        }
+    }
+    pub(crate) fn discovery(
+        observations: &'a [Observation<'a>],
+        seed: u64,
+        states: &'a mut Vec<crate::evidence::State>,
+    ) -> Self {
+        Self {
+            observations,
+            previous: Vec::new(),
+            destination: Destination::Discovery { seed, states },
         }
     }
 
-    fn flush_to(&mut self, file: &mut impl std::io::Write) -> std::io::Result<()> {
-        file.write_all(self.timeline.as_bytes())?;
-        self.timeline.clear();
-        Ok(())
+    pub(crate) fn flush(
+        &mut self,
+        report: &mut crate::evidence::DiscoveryReport<'_>,
+        failure: Option<&crate::Counterexample>,
+    ) -> std::io::Result<()> {
+        let Destination::Discovery { states, .. } = &mut self.destination else {
+            unreachable!("discovery recorder required")
+        };
+        report.flush(states, failure)
     }
 
     pub(crate) fn sample(&mut self, world: &mut World, phase: Phase, trace: &[Action]) {
-        if let Some(action) = trace.last() {
-            write!(self.timeline, "{} {action} {phase:?}", trace.len()).expect("writing to String");
-        } else {
-            self.timeline.push_str("Startup");
-        }
+        let mut changes = Vec::new();
         for (index, observation) in self.observations.iter().enumerate() {
             let value = (observation.read)(world);
-            let name = observation.name.escape_debug();
-            match self.previous.get_mut(index) {
-                Some(old) if *old == value => (),
-                Some(old) => {
-                    write!(
-                        self.timeline,
-                        " | {name}: {} -> {}",
-                        old.escape_debug(),
-                        value.escape_debug()
-                    )
-                    .expect("writing to String");
-                    *old = value;
-                }
+            let previous = match self.previous.get_mut(index) {
+                Some(old) if *old == value => continue,
+                Some(old) => Some(std::mem::replace(old, value.clone())),
                 None => {
-                    write!(self.timeline, " | {name}: {}", value.escape_debug())
-                        .expect("writing to String");
-                    self.previous.push(value);
+                    self.previous.push(value.clone());
+                    None
                 }
-            }
+            };
+            changes.push(crate::evidence::Change {
+                name: observation.name.to_owned(),
+                previous,
+                value,
+            });
         }
+        let seed = match self.destination {
+            Destination::Discovery { seed, .. } => seed,
+            Destination::Timeline(_) => 0,
+        };
+        let state = crate::evidence::State {
+            seed,
+            step: trace.len(),
+            phase,
+            action: trace.last().cloned(),
+            changes,
+            violation: None,
+        };
+        let timeline = match &mut self.destination {
+            Destination::Discovery { states, .. } => {
+                states.push(state);
+                return;
+            }
+            Destination::Timeline(timeline) => &mut **timeline,
+        };
+        state.line(timeline);
         if let Some(mut deliveries) = world.get_resource_mut::<ClickDeliveries>() {
             if deliveries.0.is_empty()
                 && phase == Phase::Release
@@ -252,9 +244,9 @@ impl<'a> Recorder<'a> {
                     )
                 )
             {
-                self.timeline.push_str(" | click: none");
+                timeline.push_str(" | click: none");
             } else {
-                self.timeline.push_str(&deliveries.0);
+                timeline.push_str(&deliveries.0);
             }
             deliveries.0.clear();
         }
@@ -265,17 +257,17 @@ impl<'a> Recorder<'a> {
                     Some(Action::KeyPress { .. } | Action::KeyEdge { .. })
                 )
             {
-                self.timeline.push_str(" | focused key: none observed");
+                timeline.push_str(" | focused key: none observed");
             } else {
-                self.timeline.push_str(&deliveries.0);
+                timeline.push_str(&deliveries.0);
             }
             deliveries.0.clear();
-            self.timeline.push_str(" | focus after: ");
+            timeline.push_str(" | focus after: ");
             match world.get_resource::<InputFocus>().map(InputFocus::get) {
-                None => self.timeline.push_str("unavailable"),
-                Some(None) => self.timeline.push_str("none"),
+                None => timeline.push_str("unavailable"),
+                Some(None) => timeline.push_str("none"),
                 Some(Some(entity)) => write_target(
-                    self.timeline,
+                    timeline,
                     entity,
                     (
                         world.get::<Name>(entity),
@@ -284,7 +276,7 @@ impl<'a> Recorder<'a> {
                 ),
             }
         }
-        self.timeline.push('\n');
+        timeline.push('\n');
     }
 }
 

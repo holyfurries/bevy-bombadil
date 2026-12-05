@@ -55,6 +55,7 @@
 //! assert!(matches!(verdict, Verdict::Pending(p) if p[0].updates_remaining == Some(1)));
 //! ```
 
+pub mod evidence;
 pub mod explorer;
 pub mod inspect;
 pub use inspect::{Inspection, Observation};
