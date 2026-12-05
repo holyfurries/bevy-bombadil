@@ -1,16 +1,17 @@
 use super::{Monitor, PendingResponse, Rule, TemporalProperty};
 use bevy::prelude::{Time, Virtual, World};
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 /// A temporal formula over completed Bevy updates. Predicates should be pure.
-pub struct Formula(Node);
+#[derive(Clone)]
+pub struct Formula(Rc<Node>);
 
 enum Node {
     Now(Box<dyn Fn(&World) -> bool>),
     Eventually(Box<dyn Fn(&World) -> bool>),
-    Next(Box<Formula>),
-    Within(Duration, Box<Formula>),
-    Binary(Operator, Box<Formula>, Box<Formula>),
+    Next(Formula),
+    Within(Duration, Formula),
+    Binary(Operator, Formula, Formula),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,27 +22,27 @@ enum Operator {
 
 impl Formula {
     pub fn now(predicate: impl Fn(&World) -> bool + 'static) -> Self {
-        Self(Node::Now(Box::new(predicate)))
+        Self(Rc::new(Node::Now(Box::new(predicate))))
     }
     /// True if the predicate holds now or on any later update. An unfinished
     /// search is pending, not a violation, even at the end of a fuzz run.
     pub fn eventually(predicate: impl Fn(&World) -> bool + 'static) -> Self {
-        Self(Node::Eventually(Box::new(predicate)))
+        Self(Rc::new(Node::Eventually(Box::new(predicate))))
     }
     /// Evaluate this formula starting exactly one update later, never on this update.
     pub fn next(self) -> Self {
-        Self(Node::Next(Box::new(self)))
+        Self(Rc::new(Node::Next(self)))
     }
     /// Require this formula to resolve by an inclusive Bevy virtual-time deadline.
     /// Use `eventually(predicate).within(limit)` to wait for a predicate to become true.
     pub fn within(self, limit: Duration) -> Self {
-        Self(Node::Within(limit, Box::new(self)))
+        Self(Rc::new(Node::Within(limit, self)))
     }
     pub fn and(self, other: Self) -> Self {
-        Self(Node::Binary(Operator::And, Box::new(self), Box::new(other)))
+        Self(Rc::new(Node::Binary(Operator::And, self, other)))
     }
     pub fn or(self, other: Self) -> Self {
-        Self(Node::Binary(Operator::Or, Box::new(self), Box::new(other)))
+        Self(Rc::new(Node::Binary(Operator::Or, self, other)))
     }
 
     /// Start a separate check on every update, including startup.
@@ -58,44 +59,38 @@ impl Formula {
     ) -> TemporalProperty {
         TemporalProperty {
             name: name.into(),
-            rule: Box::new(Guarded {
-                formula: self,
-                guard,
+            rule: Box::new(FormulaRule {
+                start_check: move |w: &World| guard(w).then(|| self.clone()),
+                coalesce: true,
             }),
         }
     }
 
-    fn uses_virtual_time(&self) -> bool {
-        match &self.0 {
-            Node::Within(_, _) => true,
-            Node::Next(f) => f.uses_virtual_time(),
-            Node::Binary(_, a, b) => a.uses_virtual_time() || b.uses_virtual_time(),
-            Node::Now(_) | Node::Eventually(_) => false,
-        }
-    }
-
-    fn evaluate(&self, world: &World, now: Duration) -> Evaluation<'_> {
-        match &self.0 {
+    fn evaluate(&self, world: &World) -> Result<Evaluation, String> {
+        Ok(match self.0.as_ref() {
             Node::Now(predicate) => Evaluation::Known(predicate(world)),
             Node::Eventually(predicate) => {
                 if predicate(world) {
                     Evaluation::Known(true)
                 } else {
-                    Evaluation::Later(self)
+                    Evaluation::Later(self.clone())
                 }
             }
-            Node::Next(formula) => Evaluation::Later(formula),
-            Node::Within(limit, formula) => formula
-                .evaluate(world, now)
-                .bounded(now.saturating_add(*limit), now),
-            Node::Binary(op, left, right) => {
-                op.combine(left.evaluate(world, now), || right.evaluate(world, now))
+            Node::Next(formula) => Evaluation::Later(formula.clone()),
+            Node::Within(limit, formula) => {
+                let now = virtual_now(world)?;
+                formula
+                    .evaluate(world)?
+                    .bounded(now.saturating_add(*limit), now)
             }
-        }
+            Node::Binary(op, left, right) => {
+                op.combine(left.evaluate(world)?, || right.evaluate(world))?
+            }
+        })
     }
 
     fn horizon(&self) -> Option<u32> {
-        match &self.0 {
+        match self.0.as_ref() {
             Node::Now(_) => Some(0),
             Node::Eventually(_) => None,
             Node::Next(f) => f.horizon()?.checked_add(1),
@@ -105,33 +100,40 @@ impl Formula {
     }
 }
 
-// Keep undecided branches, not past Worlds. Later points into the immutable spec.
-enum Evaluation<'a> {
+fn virtual_now(world: &World) -> Result<Duration, String> {
+    world
+        .get_resource::<Time<Virtual>>()
+        .map(Time::elapsed)
+        .ok_or_else(|| "time-bounded formula requires Bevy Time<Virtual>".into())
+}
+
+// Residuals own their shared formula nodes, including any captured values.
+enum Evaluation {
     Known(bool),
-    Later(&'a Formula),
+    Later(Formula),
     Deadline(Duration, Box<Self>),
     Binary(Operator, Box<(Self, Self)>),
 }
 
 impl Operator {
-    fn combine<'a>(
+    fn combine(
         self,
-        left: Evaluation<'a>,
-        right: impl FnOnce() -> Evaluation<'a>,
-    ) -> Evaluation<'a> {
+        left: Evaluation,
+        right: impl FnOnce() -> Result<Evaluation, String>,
+    ) -> Result<Evaluation, String> {
         let decisive = matches!(self, Self::Or);
         if let Evaluation::Known(value) = left {
-            return if value == decisive { left } else { right() };
+            return if value == decisive { Ok(left) } else { right() };
         }
-        match right() {
+        Ok(match right()? {
             Evaluation::Known(value) if value == decisive => Evaluation::Known(value),
             Evaluation::Known(_) => left,
             right => Evaluation::Binary(self, Box::new((left, right))),
-        }
+        })
     }
 }
 
-impl<'a> Evaluation<'a> {
+impl Evaluation {
     fn bounded(self, deadline: Duration, now: Duration) -> Self {
         match self {
             Self::Known(_) => self,
@@ -140,15 +142,21 @@ impl<'a> Evaluation<'a> {
             other => Self::Deadline(deadline, Box::new(other)),
         }
     }
-    fn advance(self, world: &World, now: Duration) -> Self {
+    fn advance(self, world: &World) -> Result<Self, String> {
         match self {
-            Self::Known(_) => self,
-            Self::Later(f) => f.evaluate(world, now),
-            Self::Deadline(deadline, _) if now > deadline => Self::Known(false),
-            Self::Deadline(deadline, rest) => rest.advance(world, now).bounded(deadline, now),
+            Self::Known(_) => Ok(self),
+            Self::Later(f) => f.evaluate(world),
+            Self::Deadline(deadline, rest) => {
+                let now = virtual_now(world)?;
+                if now > deadline {
+                    Ok(Self::Known(false))
+                } else {
+                    Ok(rest.advance(world)?.bounded(deadline, now))
+                }
+            }
             Self::Binary(op, pair) => {
                 let (a, b) = *pair;
-                op.combine(a.advance(world, now), || b.advance(world, now))
+                op.combine(a.advance(world)?, || b.advance(world))
             }
         }
     }
@@ -157,7 +165,7 @@ impl<'a> Evaluation<'a> {
             (Self::Deadline(a, left), Self::Deadline(b, right)) => {
                 a == b && left.same_future(right)
             }
-            (Self::Later(left), Self::Later(right)) => std::ptr::eq(*left, *right),
+            (Self::Later(left), Self::Later(right)) => Rc::ptr_eq(&left.0, &right.0),
             (Self::Binary(a, left), Self::Binary(b, right)) => {
                 a == b && left.0.same_future(&right.0) && left.1.same_future(&right.1)
             }
@@ -174,49 +182,59 @@ impl<'a> Evaluation<'a> {
     }
 }
 
-struct Guarded<G> {
-    formula: Formula,
-    guard: G,
+impl TemporalProperty {
+    /// Bind each owned snapshot returned by capture into a new formula. None
+    /// starts no obligation. Earlier checks continue against their own snapshots.
+    pub fn capture<T: 'static>(
+        name: impl Into<String>,
+        capture: impl Fn(&World) -> Option<T> + 'static,
+        check: impl Fn(T) -> Formula + 'static,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            rule: Box::new(FormulaRule {
+                start_check: move |world: &World| capture(world).map(&check),
+                coalesce: false,
+            }),
+        }
+    }
 }
-impl<G: Fn(&World) -> bool> Rule for Guarded<G> {
+
+struct FormulaRule<F> {
+    start_check: F,
+    coalesce: bool,
+}
+impl<F: Fn(&World) -> Option<Formula>> Rule for FormulaRule<F> {
     fn start(&self) -> Box<dyn Monitor + '_> {
         Box::new(FormulaMonitor {
             spec: self,
-            uses_virtual_time: self.formula.uses_virtual_time(),
             pending: Vec::new(),
             previous: Vec::new(),
         })
     }
 }
-struct FormulaMonitor<'a, G> {
-    spec: &'a Guarded<G>,
-    uses_virtual_time: bool,
-    pending: Vec<Evaluation<'a>>,
-    previous: Vec<Evaluation<'a>>,
+struct FormulaMonitor<'a, F> {
+    spec: &'a FormulaRule<F>,
+    pending: Vec<Evaluation>,
+    previous: Vec<Evaluation>,
 }
-impl<G: Fn(&World) -> bool> Monitor for FormulaMonitor<'_, G> {
+impl<F: Fn(&World) -> Option<Formula>> Monitor for FormulaMonitor<'_, F> {
     fn observe(&mut self, world: &World) -> Result<(), String> {
-        let now = if self.uses_virtual_time {
-            world
-                .get_resource::<Time<Virtual>>()
-                .ok_or("time-bounded formula requires Bevy Time<Virtual>")?
-                .elapsed()
-        } else {
-            Duration::ZERO
-        };
         std::mem::swap(&mut self.previous, &mut self.pending);
-        let existing = self.previous.drain(..).map(|old| old.advance(world, now));
-        let fresh = std::iter::once_with(|| {
-            (self.spec.guard)(world).then(|| self.spec.formula.evaluate(world, now))
-        })
-        .flatten();
+        let existing = self.previous.drain(..).map(|old| old.advance(world));
+        let fresh =
+            std::iter::once_with(|| (self.spec.start_check)(world).map(|f| f.evaluate(world)))
+                .flatten();
         for result in existing.chain(fresh) {
-            match result {
+            match result? {
                 Evaluation::Known(false) => return Err("temporal formula is false".into()),
                 Evaluation::Known(true) => (),
                 // Identical residual checks need the same future witness. Coalesce even
                 // when older, previously distinct branches have just converged.
-                obligation if !self.pending.iter().any(|p| p.same_future(&obligation)) => {
+                obligation
+                    if !self.spec.coalesce
+                        || !self.pending.iter().any(|p| p.same_future(&obligation)) =>
+                {
                     self.pending.push(obligation)
                 }
                 _ => (),

@@ -14,6 +14,79 @@ fn frame(n: u32) -> Formula {
 }
 
 #[test]
+fn confirmations_use_each_submitted_name_not_the_current_draft() {
+    use bevy::time::TimeUpdateStrategy;
+    use bevy_bombadil::TemporalProperty;
+    use std::time::Duration;
+    #[derive(Default, Resource)]
+    struct Form {
+        frame: u32,
+        submitted: bool,
+        draft: String,
+        confirmation: Option<String>,
+    }
+    let build = |broken| {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )))
+            .init_resource::<Form>()
+            .add_systems(Update, move |mut form: ResMut<Form>| {
+                form.frame += 1;
+                form.submitted = matches!(form.frame, 1 | 2);
+                match form.frame {
+                    1 => form.draft = "Ada".into(),
+                    2 => form.draft = "Lin".into(),
+                    3 => form.confirmation = Some("Lin".into()),
+                    4 => {
+                        form.confirmation = Some(if broken {
+                            form.draft.clone()
+                        } else {
+                            "Ada".into()
+                        })
+                    }
+                    _ => (),
+                }
+            });
+        app
+    };
+    let properties = [TemporalProperty::capture(
+        "confirm submitted name",
+        |w| {
+            let form = w.resource::<Form>();
+            form.submitted.then(|| form.draft.clone())
+        },
+        |submitted| {
+            Formula::eventually(move |w| {
+                w.resource::<Form>().confirmation.as_ref() == Some(&submitted)
+            })
+            .within(Duration::from_millis(400))
+        },
+    )];
+    let explorer = Explorer::new(42);
+    let checked = explorer.checking(&properties);
+    let ticks = vec![Action::Tick; 4];
+    for (steps, count) in [(1, 2), (2, 1)] {
+        assert!(
+            matches!(checked.replay(|| build(false), &ticks[..steps]).unwrap(), Verdict::Pending(p) if p.len() == count)
+        );
+    }
+    assert!(matches!(
+        checked.replay(|| build(false), &ticks).unwrap(),
+        Verdict::Passed
+    ));
+    let Verdict::Violated(failure) = checked.replay(|| build(true), &ticks).unwrap() else {
+        panic!("confirming only the latest draft must fail")
+    };
+    assert_eq!(failure.trace, ticks);
+    assert!(matches!(
+        checked.reproduce(|| build(true), &failure).unwrap(),
+        Reproduction::Reproduced
+    ));
+}
+
+#[test]
 fn virtual_time_deadlines_pause_and_include_only_on_time_witnesses() {
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;

@@ -187,6 +187,25 @@ let property = Formula::eventually(success)
 
 This reads Bevy’s `Time<Virtual>` after each app update. Pausing the clock suspends the deadline, not predicate sampling. A witness exactly at the deadline passes. A witness first seen after it is too late. A trace that ends earlier is pending. `within` bounds how long a formula can remain undecided: it does not retry an already false `now(predicate)`. A timed property requires `Time<Virtual>` (normally installed by `TimePlugin`). For reproducible headless replays, use `TimeUpdateStrategy::ManualDuration` to advance time deterministically. Fuzz and shrink time budgets still use wall time.
 
+### Bind a value when a rule triggers
+
+Use `TemporalProperty::capture` when a later observation must match an earlier value, not whatever the app contains now. This spec checks the name at submission even if the user edits the draft before the confirmation arrives:
+
+```rust
+let property = TemporalProperty::capture(
+    "confirm submitted name",
+    |w| {
+        let form = w.resource::<Form>();
+        form.submitted_this_update.then(|| form.draft.clone())
+    },
+    |submitted| Formula::eventually(move |w| {
+        w.resource::<Form>().confirmation.as_ref() == Some(&submitted)
+    }).within(Duration::from_secs(5)),
+);
+```
+
+`Some(value)` starts one formula on that update, including startup. `None` starts none and does not cancel older checks. Overlapping submissions keep independent values and deadlines, so acknowledgments may arrive out of order. Use an event or edge as the trigger rather than returning `Some` on every frame unless you need a check per frame. Each outstanding check retains its snapshot until resolved or the trial ends. Capture a request ID too if equal values must be distinguished. Replay captures again from the fresh app; no extra fields are written to the input trace.
+
 ## Check for flaky failures
 
 Set `Explorer::new(seed).with_replay_checks(3)` to replay each discovered failure three times on fresh apps before shrinking. All three must reproduce the first violation at the same step and phase, with the same property name and diagnostic. If any replay disagrees or cannot execute the inputs, the explorer keeps the original trace. If shrinking finds a shorter candidate, the explorer checks it three times too. A failed confirmation also leaves the original trace intact.
