@@ -1,6 +1,6 @@
 mod calibration;
 mod custom;
-pub use calibration::{ReplayChecks, ReplayCounts, ShrinkOutcome};
+pub use calibration::{ReplayChecks, ReplayCounts, ShrinkDecision, ShrinkOutcome};
 pub use custom::CustomAction;
 mod campaign;
 mod fuzz;
@@ -164,6 +164,7 @@ pub struct Explorer {
     invariants: Vec<(String, InvariantFn)>,
     handlers: custom::Handlers,
     failure_observations: Option<Vec<crate::Observation<'static>>>,
+    shrink_observer: Option<Box<dyn Fn(ShrinkDecision)>>,
     replay_checks: u8,
 }
 
@@ -175,6 +176,7 @@ impl Explorer {
             invariants: Vec::new(),
             handlers: custom::Handlers::new(),
             failure_observations: None,
+            shrink_observer: None,
             replay_checks: 0,
         }
     }
@@ -194,8 +196,15 @@ impl Explorer {
         self
     }
 
+    /// Observe standalone shrink confirmation decisions, including rejected candidates.
+    pub fn with_shrink_observer(mut self, observe: impl Fn(ShrinkDecision) + 'static) -> Self {
+        self.shrink_observer = Some(Box::new(observe));
+        self
+    }
+
     /// Require all `attempts` fresh replays to match before shortening a failure
-    /// and again before returning a shortened trace. Zero disables these checks.
+    /// and again before returning a shortened trace. Zero disables discovery-time checks
+    /// and selects adaptive calibration for standalone shrinking.
     pub fn with_replay_checks(mut self, attempts: u8) -> Self {
         self.replay_checks = attempts;
         self
@@ -220,6 +229,7 @@ impl Explorer {
             failure_observations: self.failure_observations.as_deref(),
             artifact_directory: None,
             replay_checks: self.replay_checks,
+            shrink_observer: self.shrink_observer.as_deref(),
             properties,
         }
     }
@@ -320,6 +330,7 @@ pub struct CheckedExplorer<'a> {
     handlers: &'a custom::Handlers,
     failure_observations: Option<&'a [crate::Observation<'a>]>,
     artifact_directory: Option<&'a std::path::Path>,
+    shrink_observer: Option<&'a dyn Fn(ShrinkDecision)>,
     replay_checks: u8,
     properties: &'a [TemporalProperty],
 }

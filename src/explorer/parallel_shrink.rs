@@ -34,7 +34,7 @@ pub fn shrink_parallel(
         input.as_ref(),
         output,
         &expired,
-        |best, attempts| {
+        |best, policy| {
             let snapshot = best.clone();
             let jobs = Mutex::new(deletion_ranges(snapshot.trace.len()));
             let improved = AtomicBool::new(false);
@@ -56,7 +56,7 @@ pub fn shrink_parallel(
                                     break;
                                 };
                                 if let Some(candidate) =
-                                    run.confirm_deletion(build, snapshot, range, attempts, expired)
+                                    run.confirm_deletion(build, snapshot, range, policy, expired)
                                     && send.send(candidate).is_err()
                                 {
                                     break;

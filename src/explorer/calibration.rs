@@ -14,6 +14,59 @@ pub struct ReplayCounts {
     pub execution_error: u8,
 }
 
+impl ReplayCounts {
+    fn record(&mut self, result: &Result<Reproduction, String>) {
+        match result {
+            Ok(Reproduction::Reproduced) => self.matched += 1,
+            Ok(Reproduction::DifferentViolation(_)) => self.different_violation += 1,
+            Ok(Reproduction::NoViolation { .. }) => self.no_violation += 1,
+            Err(_) => self.execution_error += 1,
+        }
+    }
+}
+
+/// Evidence for a candidate that matched during search and completed confirmation.
+/// Search hits do not count towards the required fresh confirmation hits.
+#[derive(Clone, Copy, Debug)]
+pub struct ShrinkDecision {
+    pub steps: usize,
+    pub baseline: ReplayCounts,
+    pub search_runs: u8,
+    pub confirmation: ReplayCounts,
+    pub required_hits: u8,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ShrinkPolicy {
+    tries: u8,
+    confirmations: u8,
+    hits: u8,
+}
+
+impl ShrinkPolicy {
+    fn calibrated(strict: u8, matched: u8, runs: u8) -> Self {
+        if strict > 0 {
+            return Self {
+                tries: 1,
+                confirmations: strict,
+                hits: strict,
+            };
+        }
+        let rate = f64::from(matched) / f64::from(runs);
+        // Upstream's 10% miss target, five-try cap, and 25%-of-baseline confirmation floor.
+        let tries = if matched == runs {
+            1
+        } else {
+            (0.1_f64.ln() / (-rate).ln_1p()).ceil().clamp(1., 5.) as u8
+        };
+        Self {
+            tries,
+            confirmations: 5,
+            hits: (0.25 * rate * 5.).ceil() as u8,
+        }
+    }
+}
+
 impl fmt::Display for ReplayCounts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let total: u16 = [
@@ -101,13 +154,13 @@ impl CheckedExplorer<'_> {
         output: &Path,
         expired: impl Fn() -> bool,
     ) -> Result<ShrinkOutcome, String> {
-        let search = |best: &mut Counterexample, attempts| {
+        let search = |best: &mut Counterexample, policy| {
             for deletion in super::deletion_ranges(best.trace.len()) {
                 if expired() {
                     break;
                 }
                 if let Some(actual) =
-                    self.confirm_deletion(&build_app, best, deletion, attempts, &expired)
+                    self.confirm_deletion(&build_app, best, deletion, policy, &expired)
                 {
                     return promote(best, actual, output);
                 }
@@ -122,7 +175,7 @@ impl CheckedExplorer<'_> {
         build: &impl Fn() -> App,
         best: &Counterexample,
         deletion: Range<usize>,
-        attempts: u8,
+        policy: ShrinkPolicy,
         expired: &impl Fn() -> bool,
     ) -> Option<Counterexample> {
         let run = Self {
@@ -131,27 +184,49 @@ impl CheckedExplorer<'_> {
         };
         let mut candidate = best.trace.clone();
         candidate.drain(deletion);
-        let super::Verdict::Violated(mut actual) =
-            run.replay_until(build, &candidate, None, expired).ok()??
-        else {
-            return None;
-        };
-        if !actual.same_violation(best) {
-            return None;
-        }
-        for _ in 0..attempts {
-            if !matches!(run.replay_until(build, &actual.trace, None, expired), Ok(Some(super::Verdict::Violated(check))) if check.same_violation(&actual) && check.trace.len() == actual.trace.len())
-            {
+        let mut checks = best.replay_checks.expect("baseline was calibrated");
+        for search_runs in 1..=policy.tries {
+            if expired() {
                 return None;
             }
+            let Ok(Some(super::Verdict::Violated(mut actual))) =
+                run.replay_until(build, &candidate, None, expired)
+            else {
+                continue;
+            };
+            if !actual.same_violation(best) {
+                continue;
+            }
+            let mut counts = ReplayCounts::default();
+            for attempt in 1..=policy.confirmations {
+                let result = run
+                    .replay_until(build, &actual.trace, None, expired)
+                    .transpose()?
+                    .map(|v| Reproduction::from_verdict(v, &actual));
+                counts.record(&result);
+                if counts.matched >= policy.hits
+                    || policy.hits - counts.matched > policy.confirmations - attempt
+                {
+                    break;
+                }
+            }
+            if let Some(observe) = self.shrink_observer {
+                observe(ShrinkDecision {
+                    steps: actual.trace.len(),
+                    baseline: checks.original,
+                    search_runs,
+                    confirmation: counts,
+                    required_hits: policy.hits,
+                });
+            }
+            if counts.matched < policy.hits {
+                return None;
+            }
+            checks.shortened = Some(counts);
+            actual.replay_checks = Some(checks);
+            return Some(actual);
         }
-        let mut checks = best.replay_checks.expect("baseline was calibrated");
-        checks.shortened = Some(ReplayCounts {
-            matched: attempts,
-            ..Default::default()
-        });
-        actual.replay_checks = Some(checks);
-        Some(actual)
+        None
     }
 
     pub(super) fn shrink_using(
@@ -160,7 +235,7 @@ impl CheckedExplorer<'_> {
         input: &Path,
         output: &Path,
         expired: &impl Fn() -> bool,
-        mut search: impl FnMut(&mut Counterexample, u8) -> Result<bool, String>,
+        mut search: impl FnMut(&mut Counterexample, ShrinkPolicy) -> Result<bool, String>,
     ) -> Result<ShrinkOutcome, String> {
         let mut best =
             Counterexample::load(input).map_err(|e| format!("load {}: {e}", input.display()))?;
@@ -169,27 +244,42 @@ impl CheckedExplorer<'_> {
             ..*self
         };
         let original_steps = best.trace.len();
-        let attempts = self.replay_checks.max(1);
-        for _ in 0..attempts {
-            match run.replay_until(build_app, &best.trace, None, expired)? {
-                None => return Err("shrinking timed out before calibration finished".into()),
-                Some(super::Verdict::Violated(actual))
-                    if actual.same_violation(&best) && actual.trace.len() == original_steps => {}
-                Some(super::Verdict::Violated(actual)) => {
-                    return Ok(ShrinkOutcome::DifferentViolation(actual));
+        let runs = if self.replay_checks == 0 {
+            3
+        } else {
+            self.replay_checks
+        };
+        let mut matched = ReplayCounts::default();
+        let mut last_miss = None;
+        for _ in 0..runs {
+            let result = run
+                .replay_until(build_app, &best.trace, None, expired)
+                .transpose()
+                .ok_or("shrinking timed out before calibration finished")?
+                .map(|v| Reproduction::from_verdict(v, &best));
+            matched.record(&result);
+            let miss = match result {
+                Ok(Reproduction::Reproduced) => continue,
+                Ok(Reproduction::DifferentViolation(actual)) => {
+                    Ok(ShrinkOutcome::DifferentViolation(actual))
                 }
-                Some(super::Verdict::Passed) => {
-                    return Ok(ShrinkOutcome::NoViolation { pending: vec![] });
+                Ok(Reproduction::NoViolation { pending }) => {
+                    Ok(ShrinkOutcome::NoViolation { pending })
                 }
-                Some(super::Verdict::Pending(pending)) => {
-                    return Ok(ShrinkOutcome::NoViolation { pending });
-                }
+                Err(e) => Err(e),
+            };
+            if self.replay_checks != 0 {
+                return miss;
+            }
+            // Do not hide an execution error behind a subsequent passing replay.
+            if !matches!(last_miss, Some(Err(_))) {
+                last_miss = Some(miss);
             }
         }
-        let matched = ReplayCounts {
-            matched: attempts,
-            ..Default::default()
-        };
+        if matched.matched == 0 {
+            return last_miss.expect("calibration had no hits");
+        }
+        let policy = ShrinkPolicy::calibrated(self.replay_checks, matched.matched, runs);
         best.replay_checks = Some(ReplayChecks {
             original: matched,
             shortened: None,
@@ -198,7 +288,7 @@ impl CheckedExplorer<'_> {
             .map_err(|e| format!("publish baseline {}: {e}", output.display()))?;
 
         loop {
-            if !expired() && search(&mut best, attempts)? {
+            if !expired() && search(&mut best, policy)? {
                 continue;
             }
             return Ok(if expired() {
@@ -263,12 +353,7 @@ impl CheckedExplorer<'_> {
     ) -> ReplayCounts {
         let mut counts = ReplayCounts::default();
         for _ in 0..attempts {
-            match self.reproduce(build_app, expected) {
-                Ok(Reproduction::Reproduced) => counts.matched += 1,
-                Ok(Reproduction::DifferentViolation(_)) => counts.different_violation += 1,
-                Ok(Reproduction::NoViolation { .. }) => counts.no_violation += 1,
-                Err(_) => counts.execution_error += 1,
-            }
+            counts.record(&self.reproduce(build_app, expected));
         }
         counts
     }
@@ -350,7 +435,7 @@ mod tests {
         let saved = Counterexample::load(&output).unwrap();
         assert_eq!(saved.seed, 123);
         assert_eq!(saved.trace, [click]);
-        assert_eq!(saved.replay_checks.unwrap().shortened.unwrap().matched, 1);
+        assert_eq!(saved.replay_checks.unwrap().shortened.unwrap().matched, 2);
         assert!(matches!(
             checked.reproduce(app, &saved).unwrap(),
             Reproduction::Reproduced
@@ -394,6 +479,82 @@ mod tests {
             ShrinkOutcome::Unchanged(_)
         ));
         assert_eq!(Counterexample::load(third).unwrap().trace, saved.trace);
+    }
+
+    #[test]
+    fn adaptive_shrink_rejects_a_one_off_but_keeps_a_repeatable_flaky_reduction() {
+        use std::{cell::RefCell, rc::Rc};
+        let calls = [Cell::new(0u32), Cell::new(0), Cell::new(0)];
+        let decisions = Rc::new(RefCell::new(Vec::new()));
+        let log = decisions.clone();
+        let explorer = Explorer::new(1)
+            .with_shrink_observer(move |d| log.borrow_mut().push(d))
+            .with_invariant("fire", move |w| {
+                if w.query::<&Pressed>().iter(w).next().is_none() {
+                    return Ok(());
+                }
+                let waits = (w.resource::<Updates>().0 - 2) as usize;
+                let n = calls[waits].get() + 1;
+                calls[waits].set(n);
+                let fails = match waits {
+                    0 => n == 1,
+                    1 => n.is_multiple_of(2),
+                    2 => n.is_multiple_of(3),
+                    _ => unreachable!(),
+                };
+                if fails { Err("fired".into()) } else { Ok(()) }
+            });
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("input.ron");
+        let output = dir.path().join("best.ron");
+        let click = Action::ClickButton {
+            index: 0,
+            label: "Fire".into(),
+        };
+        Counterexample {
+            seed: 42,
+            invariant: "fire".into(),
+            message: "fired".into(),
+            phase: Phase::Press,
+            trace: vec![Action::Tick, Action::Tick, click.clone()],
+            replay_checks: None,
+        }
+        .save(&input)
+        .unwrap();
+        assert!(matches!(
+            explorer.checking(&[]).shrink(app, input, &output).unwrap(),
+            ShrinkOutcome::Shortened {
+                original_steps: 3,
+                ..
+            }
+        ));
+        let saved = Counterexample::load(output).unwrap();
+        assert_eq!(saved.trace, [Action::Tick, click]);
+        let checks = saved.replay_checks.unwrap();
+        assert_eq!(
+            (checks.original.matched, checks.original.no_violation),
+            (1, 2)
+        );
+        let decisions = decisions.borrow();
+        let rejected = decisions.iter().find(|d| d.steps == 1).unwrap();
+        assert_eq!(
+            (
+                rejected.required_hits,
+                rejected.confirmation.matched,
+                rejected.confirmation.no_violation
+            ),
+            (1, 0, 5)
+        );
+        let accepted = decisions.iter().find(|d| d.steps == 2).unwrap();
+        assert_eq!(accepted.search_runs, 2);
+        assert_eq!(
+            (
+                accepted.confirmation.matched,
+                accepted.confirmation.no_violation
+            ),
+            (1, 1)
+        );
+        assert_eq!(checks.shortened, Some(accepted.confirmation));
     }
 
     #[test]

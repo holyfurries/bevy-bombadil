@@ -66,8 +66,8 @@ pub use trace::Reproduction;
 
 pub use explorer::{
     Action, ActionGroups, CheckedExplorer, Counterexample, CustomAction, Explorer, FuzzActions,
-    FuzzOptions, FuzzReport, Phase, ReplayChecks, ReplayCounts, ShrinkOutcome, SwarmGroups,
-    Verdict, button_centers, fuzz_parallel, shrink_parallel,
+    FuzzOptions, FuzzReport, Phase, ReplayChecks, ReplayCounts, ShrinkDecision, ShrinkOutcome,
+    SwarmGroups, Verdict, button_centers, fuzz_parallel, shrink_parallel,
 };
 
 #[cfg(test)]

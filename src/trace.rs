@@ -89,7 +89,16 @@ impl CheckedExplorer<'_> {
         build_app: impl Fn() -> App,
         expected: &Counterexample,
     ) -> Result<Reproduction, String> {
-        Ok(match self.replay(build_app, &expected.trace)? {
+        Ok(Reproduction::from_verdict(
+            self.replay(build_app, &expected.trace)?,
+            expected,
+        ))
+    }
+}
+
+impl Reproduction {
+    pub(crate) fn from_verdict(verdict: Verdict, expected: &Counterexample) -> Self {
+        match verdict {
             Verdict::Violated(actual)
                 if actual.same_violation(expected)
                     && actual.trace.len() == expected.trace.len() =>
@@ -101,7 +110,7 @@ impl CheckedExplorer<'_> {
                 pending: Vec::new(),
             },
             Verdict::Pending(pending) => Reproduction::NoViolation { pending },
-        })
+        }
     }
 }
 
