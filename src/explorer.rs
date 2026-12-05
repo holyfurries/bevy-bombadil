@@ -2,7 +2,7 @@ mod calibration;
 pub use calibration::{ReplayChecks, ReplayCounts};
 mod campaign;
 mod groups;
-pub use groups::ActionGroups;
+pub use groups::{ActionGroups, SwarmGroups};
 mod input;
 pub use campaign::{CampaignReport, SavedViolation};
 use input::Input;
@@ -244,6 +244,17 @@ impl Explorer {
             .map(Verdict::violation)
     }
 
+    /// Explore a seed-selected subset of named action families.
+    pub fn run_swarm(
+        &self,
+        build_app: impl Fn() -> App,
+        generate: impl FnMut(&mut World, &mut SwarmGroups) -> Result<(), String>,
+    ) -> Result<Option<Counterexample>, String> {
+        self.checking(&[])
+            .run_swarm(build_app, generate)
+            .map(Verdict::violation)
+    }
+
     pub fn replay(
         &self,
         build_app: impl Fn() -> App,
@@ -402,6 +413,20 @@ impl CheckedExplorer<'_> {
         mut generate: impl FnMut(&mut World, &mut ActionGroups) -> Result<(), String>,
     ) -> Result<Verdict, String> {
         let mut groups = ActionGroups::default();
+        self.run_selecting(build_app, |world, rng| {
+            groups.clear();
+            generate(world, &mut groups)?;
+            groups.choose(rng)
+        })
+    }
+
+    /// Draw a single swarm profile for this seed and apply it to each step's live offers.
+    pub fn run_swarm(
+        &self,
+        build_app: impl Fn() -> App,
+        mut generate: impl FnMut(&mut World, &mut SwarmGroups) -> Result<(), String>,
+    ) -> Result<Verdict, String> {
+        let mut groups = SwarmGroups::new(self.seed);
         self.run_selecting(build_app, |world, rng| {
             groups.clear();
             generate(world, &mut groups)?;

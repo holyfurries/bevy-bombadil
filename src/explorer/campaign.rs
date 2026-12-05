@@ -1,4 +1,6 @@
-use super::{Action, ActionGroups, CheckedExplorer, PendingResponse, ReplayChecks, Verdict};
+use super::{
+    Action, ActionGroups, CheckedExplorer, PendingResponse, ReplayChecks, SwarmGroups, Verdict,
+};
 use bevy::prelude::{App, World};
 use std::{
     fs,
@@ -49,6 +51,19 @@ impl CheckedExplorer<'_> {
     ) -> Result<CampaignReport, String> {
         self.campaign_using(runs, directory.as_ref(), |run| {
             run.run_weighted(&build_app, &generate)
+        })
+    }
+
+    /// Explore independent seed-derived swarm profiles. Saved traces contain concrete inputs only.
+    pub fn campaign_swarm(
+        &self,
+        runs: u32,
+        directory: impl AsRef<Path>,
+        build_app: impl Fn() -> App,
+        generate: impl Fn(&mut World, &mut SwarmGroups) -> Result<(), String>,
+    ) -> Result<CampaignReport, String> {
+        self.campaign_using(runs, directory.as_ref(), |run| {
+            run.run_swarm(&build_app, &generate)
         })
     }
 
@@ -162,7 +177,24 @@ mod tests {
             report.violations.iter().map(|v| v.seed).collect::<Vec<_>>(),
             [0, 3]
         );
-        for violation in report.violations {
+        let swarm_dir = tempfile::tempdir().unwrap();
+        let swarm = checked
+            .campaign_swarm(16, swarm_dir.path(), build, |_, groups| {
+                for (index, name) in ["Fail", "Wait"].into_iter().enumerate() {
+                    groups.offer(
+                        name,
+                        1,
+                        [Action::ClickButton {
+                            index,
+                            label: name.into(),
+                        }],
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(!swarm.violations.is_empty() && !swarm.pending.is_empty());
+        for violation in report.violations.into_iter().chain(swarm.violations) {
             let saved = Counterexample::load(&violation.path).unwrap();
             assert_eq!(saved.seed, violation.seed);
             assert_eq!(saved.invariant, violation.property);

@@ -61,6 +61,24 @@ let failure = explorer.run_weighted(build_app, |world, groups| {
 
 With any clickable centers offered, the pointer and keyboard groups each receive 4/9 of the probability. Within the pointer group every center is equally likely. Empty groups and zero weights are ignored. Waiting is explicit unless no group is eligible, in which case the explorer waits one update. For multiple seeds, pass the same generator to `checked.campaign_weighted`. Traces contain inputs, not group definitions.
 
+## Explore a subset of action families
+
+Use `run_swarm` instead of `run_weighted` when you want some families left out for an entire run. Name families by intent, not by their current coordinates or position in the offer list:
+
+```rust
+let result = explorer.run_swarm(build_app, |world, groups| {
+    let mut targets = Vec::new();
+    button_centers(world, &mut targets)?;
+    groups.offer("click button", 4, targets.into_iter().map(|position| Action::PointerClick { position }));
+    groups.offer("wait", 1, [Action::Tick]);
+    Ok(())
+})?;
+```
+
+Each seed sets one inclusion probability from 30% up to (but not including) 80%. A family’s name and the seed determine its membership, even if its targets disappear and return. Offer all **currently valid** actions: `groups.includes(name)` reports the profile for diagnostics, not a reason to skip an offer. If none of the included families has an eligible action at a step, the explorer uses all eligible offers for that step. If there are none, it waits. Ordinary weights still apply within either selection pool.
+
+Use `checked.campaign_swarm(runs, directory, build_app, generate)` to explore multiple profiles. Shrinking and replay use the concrete trace, never the profile or generator.
+
 ## Run a campaign
 
 `explorer.checking(&properties).campaign(32, directory, build_app, generate)` tries 32 consecutive seeds starting at the explorer’s seed. Pass `&[]` if you only need the registered invariants. Each failing seed writes its shortened trace to `seed-<seed>.ron`. Choose a fresh directory for each CI run: traces are never overwritten.

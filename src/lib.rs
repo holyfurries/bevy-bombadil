@@ -66,7 +66,7 @@ pub use trace::Reproduction;
 
 pub use explorer::{
     Action, ActionGroups, CheckedExplorer, Counterexample, Explorer, Phase, ReplayChecks,
-    ReplayCounts, Verdict, button_centers,
+    ReplayCounts, SwarmGroups, Verdict, button_centers,
 };
 
 #[cfg(test)]
