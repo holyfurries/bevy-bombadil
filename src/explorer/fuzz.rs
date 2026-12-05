@@ -144,6 +144,7 @@ impl CheckedExplorer<'_> {
                             stop.store(true, Ordering::Relaxed);
                         }
                     },
+                    None,
                 )
                 .map_err(|e| format!("seed {seed}: {e}"))?
             {

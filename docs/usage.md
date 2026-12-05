@@ -186,6 +186,12 @@ Use `checked.shrink(build_app, "failure.ron", "short.ron")?` to minimize an exis
 
 Only `Shortened` writes the output. Every shorter trace must reproduce on a fresh app after the search. Set `with_replay_checks(n)` for additional confidence. `Unchanged` includes the replay counts when no shorter candidate was confirmed. Neither the original nor an existing output is overwritten. The output directory must exist.
 
+## Keep the original discovery timeline for offline inspection
+
+For a fixed-step generated run, replace `checked.run_with(build_app, generate)` with `checked.run_with_report(build_app, generate, &observations, "original.txt")`. The report records the seed, startup, every completed update through the first violation, the actions and phases, changes to your named observations, and the original failure diagnostic. Observations run immediately after an update, before properties are checked. Only include values you intend to share in CI artifacts.
+
+The parent directory must exist. A report is published only for a violation and never overwrites an existing file. On `Verdict::Violated(failure)`, save `failure.save("short.ron")` as usual. Upload both artifacts: open `original.txt` in any text viewer to see **what discovery observed**, even if the app has changed. Replay `short.ron` to see **what the minimized inputs do now**. The two sequences need not have the same length.
+
 ## Reproduce and inspect a failure
 
 A campaign saves failures automatically. For a single run, call `failure.save(path)`. Load the trace with `Counterexample::load(path)` and call `checked.reproduce(build_app, &saved)` with the same properties. The result distinguishes the expected violation, a different violation, and no violation. An error means an input could not be executed.

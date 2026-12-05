@@ -74,6 +74,67 @@ fn discovers_shrinks_and_reproduces_a_serialized_command() {
 }
 
 #[test]
+fn offline_report_survives_shrinking_and_a_changed_app() {
+    use bevy_bombadil::{Observation, Verdict};
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("discovery.txt");
+    let trace = dir.path().join("short.ron");
+    let explorer = explorer();
+    let checked = explorer.checking(&[]);
+    let generate = |world: &mut World, actions: &mut Vec<Action>| {
+        if world.resource::<Model>().updates >= 4 {
+            actions.push(SET_VALUE.action(Command::Set(14))?);
+        }
+        Ok(())
+    };
+    let observations = [Observation::new("applied", |w| {
+        w.resource::<Model>().applied
+    })];
+    let Verdict::Violated(failure) = checked
+        .run_with_report(app, generate, &observations, &report)
+        .unwrap()
+    else {
+        panic!("expected a failing command")
+    };
+    assert_eq!(failure.trace.len(), 1);
+    failure.save(&trace).unwrap();
+    let fixed = || {
+        let mut app = app();
+        app.add_systems(PostUpdate, |mut m: ResMut<Model>| {
+            m.applied = m.applied.min(10)
+        });
+        app
+    };
+    assert!(matches!(
+        checked
+            .reproduce(fixed, &Counterexample::load(trace).unwrap())
+            .unwrap(),
+        Reproduction::NoViolation { .. }
+    ));
+    let evidence = std::fs::read_to_string(&report).unwrap();
+    assert!(evidence.starts_with("Original discovery (seed 42)\nStartup | applied: 0\n1 Tick Tick\n2 Tick Tick\n3 Tick Tick\n"), "{evidence}");
+    assert!(
+        evidence.contains("Custom | applied: 0 -> 14\nViolation at step "),
+        "{evidence}"
+    );
+    assert!(evidence.ends_with("(Custom): \"valid value\": applied 14\n"));
+    assert!(
+        checked
+            .run_with_report(app, generate, &[], &report)
+            .is_err()
+    );
+    assert_eq!(std::fs::read_to_string(&report).unwrap(), evidence);
+    let unused = dir.path().join("passing.txt");
+    assert!(matches!(
+        checked
+            .run_with_report(fixed, generate, &[], &unused)
+            .unwrap(),
+        Verdict::Passed
+    ));
+    assert!(!unused.exists());
+}
+
+#[test]
 fn invalid_commands_are_execution_errors_not_violations() {
     let mut explorer = explorer();
     assert!(

@@ -46,11 +46,7 @@ impl CheckedExplorer<'_> {
         observations: &[Observation<'_>],
     ) -> Inspection {
         let mut timeline = String::new();
-        let recorder = Recorder {
-            observations,
-            previous: Vec::with_capacity(observations.len()),
-            timeline: &mut timeline,
-        };
+        let recorder = Recorder::new(observations, &mut timeline);
         let outcome = self.replay_recording(build_app, trace, Some(recorder));
         Inspection { timeline, outcome }
     }
@@ -151,13 +147,64 @@ fn write_target(line: &mut String, entity: Entity, (name, window): (Option<&Name
     write!(line, "[{entity:?}]").expect("writing to String");
 }
 
+/// Spool observations during discovery, but publish only a complete failure report.
+pub(crate) struct DiscoveryReport<'a> {
+    file: tempfile::NamedTempFile,
+    path: &'a std::path::Path,
+}
+
+impl<'a> DiscoveryReport<'a> {
+    pub(crate) fn new(path: &'a std::path::Path, seed: u64) -> std::io::Result<Self> {
+        use std::io::Write;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        writeln!(file, "Original discovery (seed {seed})")?;
+        Ok(Self { file, path })
+    }
+
+    pub(crate) fn flush(&mut self, recorder: &mut Recorder<'_>) -> std::io::Result<()> {
+        recorder.flush_to(&mut self.file)
+    }
+
+    pub(crate) fn publish(mut self, failure: &crate::Counterexample) -> std::io::Result<()> {
+        use std::io::Write;
+        writeln!(
+            self.file,
+            "Violation at step {} ({:?}): {:?}: {}",
+            failure.trace.len(),
+            failure.phase,
+            failure.invariant,
+            failure.message.escape_debug()
+        )?;
+        self.file.persist_noclobber(self.path)?;
+        Ok(())
+    }
+}
+
 pub(crate) struct Recorder<'a> {
     observations: &'a [Observation<'a>],
     previous: Vec<String>,
     timeline: &'a mut String,
 }
 
-impl Recorder<'_> {
+impl<'a> Recorder<'a> {
+    pub(crate) fn new(observations: &'a [Observation<'a>], timeline: &'a mut String) -> Self {
+        Self {
+            observations,
+            previous: Vec::with_capacity(observations.len()),
+            timeline,
+        }
+    }
+
+    fn flush_to(&mut self, file: &mut impl std::io::Write) -> std::io::Result<()> {
+        file.write_all(self.timeline.as_bytes())?;
+        self.timeline.clear();
+        Ok(())
+    }
+
     pub(crate) fn sample(&mut self, world: &mut World, phase: Phase, trace: &[Action]) {
         if let Some(action) = trace.last() {
             write!(self.timeline, "{} {action} {phase:?}", trace.len()).expect("writing to String");

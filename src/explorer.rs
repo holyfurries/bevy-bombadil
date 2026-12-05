@@ -407,15 +407,28 @@ impl CheckedExplorer<'_> {
     pub fn run_with(
         &self,
         build_app: impl Fn() -> App,
-        mut generate: impl FnMut(&mut World, &mut Vec<Action>) -> Result<(), String>,
+        generate: impl FnMut(&mut World, &mut Vec<Action>) -> Result<(), String>,
     ) -> Result<Verdict, String> {
-        let mut candidates = Vec::new();
-        self.run_selecting(build_app, |world, rng| {
-            candidates.clear();
-            generate(world, &mut candidates)?;
-            candidates.push(Action::Tick);
-            Ok(candidates.swap_remove(rng.below(candidates.len())))
-        })
+        self.run_selecting(build_app, generated_actions(generate))
+    }
+
+    /// Like `run_with`, but publish a plain-text report from the original discovery
+    /// before shrinking. The parent directory must exist. No report is published
+    /// for a passing or pending run, and an existing file is never overwritten.
+    pub fn run_with_report(
+        &self,
+        build_app: impl Fn() -> App,
+        generate: impl FnMut(&mut World, &mut Vec<Action>) -> Result<(), String>,
+        observations: &[crate::Observation<'_>],
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<Verdict, String> {
+        self.run_selecting_until(
+            build_app,
+            (0..self.steps).map(|_| ()),
+            generated_actions(generate),
+            || {},
+            Some((path.as_ref(), observations)),
+        )
     }
 
     /// Select a nonempty group by weight, then an action uniformly within it.
@@ -453,7 +466,7 @@ impl CheckedExplorer<'_> {
         build_app: impl Fn() -> App,
         select: impl FnMut(&mut World, &mut Rng) -> Result<Action, String>,
     ) -> Result<Verdict, String> {
-        self.run_selecting_until(build_app, (0..self.steps).map(|_| ()), select, || {})
+        self.run_selecting_until(build_app, (0..self.steps).map(|_| ()), select, || {}, None)
     }
 
     fn run_selecting_until(
@@ -462,26 +475,45 @@ impl CheckedExplorer<'_> {
         steps: impl Iterator<Item = ()>,
         mut select: impl FnMut(&mut World, &mut Rng) -> Result<Action, String>,
         on_violation: impl FnOnce(),
+        capture: Option<(&std::path::Path, &[crate::Observation<'_>])>,
     ) -> Result<Verdict, String> {
-        let mut trial = self.trial(build_app(), None);
+        let mut buffer = String::new();
+        let mut report = capture
+            .map(|(path, _)| {
+                crate::inspect::DiscoveryReport::new(path, self.seed)
+                    .map_err(|e| format!("create report {}: {e}", path.display()))
+            })
+            .transpose()?;
+        let recorder = capture
+            .map(|(_, observations)| crate::inspect::Recorder::new(observations, &mut buffer));
+        let mut trial = self.trial(build_app(), recorder);
         let mut trace = Vec::new();
-        if let Err(failure) = self.update(&mut trial, Phase::Startup, &trace) {
-            on_violation();
-            return Ok(Verdict::Violated(
-                self.finalize_failure(&build_app, failure),
-            ));
-        }
         let mut rng = Rng::new(self.seed);
-        for () in steps {
-            trace.push(select(trial.app.world_mut(), &mut rng)?);
-            if let Some(failure) = self.execute(&mut trial, &trace)? {
+        let mut steps = steps;
+        let mut failure = self.update(&mut trial, Phase::Startup, &trace).err();
+        loop {
+            if let (Some(report), Some(recorder)) = (&mut report, &mut trial.recorder) {
+                report
+                    .flush(recorder)
+                    .map_err(|e| format!("write discovery report: {e}"))?;
+            }
+            if let Some(failure) = failure {
                 on_violation();
+                if let Some(report) = report {
+                    report
+                        .publish(&failure)
+                        .map_err(|e| format!("publish discovery report: {e}"))?;
+                }
                 return Ok(Verdict::Violated(
                     self.finalize_failure(&build_app, failure),
                 ));
             }
+            if steps.next().is_none() {
+                return Ok(self.finish(&trial));
+            }
+            trace.push(select(trial.app.world_mut(), &mut rng)?);
+            failure = self.execute(&mut trial, &trace)?;
         }
-        Ok(self.finish(&trial))
     }
 
     fn pointer_click(
@@ -691,6 +723,18 @@ impl CheckedExplorer<'_> {
             }
             return failure;
         }
+    }
+}
+
+fn generated_actions(
+    mut generate: impl FnMut(&mut World, &mut Vec<Action>) -> Result<(), String>,
+) -> impl FnMut(&mut World, &mut Rng) -> Result<Action, String> {
+    let mut candidates = Vec::new();
+    move |world, rng| {
+        candidates.clear();
+        generate(world, &mut candidates)?;
+        candidates.push(Action::Tick);
+        Ok(candidates.swap_remove(rng.below(candidates.len())))
     }
 }
 
