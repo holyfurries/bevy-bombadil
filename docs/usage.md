@@ -135,6 +135,12 @@ Set `Explorer::new(seed).with_replay_checks(3)` to replay each discovered failur
 
 `failure.replay_checks` records how many runs matched, produced another violation, had no violation, or could not execute. Campaign reports and saved failures include these counts. They describe the observed trials, not a guarantee about future runs. Extra replays are off by default.
 
+## Shrink a saved failure
+
+Use `checked.shrink(build_app, "failure.ron", "short.ron")?` to minimize an existing trace without running discovery. Register the same properties as for reproduction. The original must first fail at the recorded step with the same property, diagnostic, and phase. A changed failure returns `ShrinkOutcome::DifferentViolation`; a passing or pending replay returns `NoViolation`. An input that can no longer execute is an error.
+
+Only `Shortened` writes the output. Every shorter trace must reproduce on a fresh app after the search. Set `with_replay_checks(n)` for additional confidence. `Unchanged` includes the replay counts when no shorter candidate was confirmed. Neither the original nor an existing output is overwritten. The output directory must exist.
+
 ## Reproduce and inspect a failure
 
 A campaign saves failures automatically. For a single run, call `failure.save(path)`. Load the trace with `Counterexample::load(path)` and call `checked.reproduce(build_app, &saved)` with the same properties. The result distinguishes the expected violation, a different violation, and no violation. An error means an input could not be executed.

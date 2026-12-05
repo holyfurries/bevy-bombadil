@@ -1,5 +1,5 @@
 mod calibration;
-pub use calibration::{ReplayChecks, ReplayCounts};
+pub use calibration::{ReplayChecks, ReplayCounts, ShrinkOutcome};
 mod campaign;
 mod fuzz;
 pub use fuzz::{FuzzOptions, FuzzReport, fuzz_parallel};
@@ -645,7 +645,11 @@ impl CheckedExplorer<'_> {
         Ok(None)
     }
 
-    fn shrink(&self, build_app: &impl Fn() -> App, mut failure: Counterexample) -> Counterexample {
+    fn shrink_trace(
+        &self,
+        build_app: &impl Fn() -> App,
+        mut failure: Counterexample,
+    ) -> Counterexample {
         // A full focus cycle can be redundant even when removing one Tab isn't.
         'shorten: loop {
             let mut width = failure.trace.len().next_power_of_two();
