@@ -41,6 +41,27 @@ let drag = [
 
 `MouseMove` updates the primary window cursor in logical pixels. Mouse edges reach `ButtonInput<MouseButton>` and, when enabled, Bevy picking. Cursor movement does not synthesize raw relative `MouseMotion`. Generators should consult `ButtonInput::pressed` before offering an edge: pressing an already held input or releasing one that is up is an execution error, including during replay.
 
+## Replay app-defined commands
+
+Use a custom action when the spec is about an app command rather than keyboard focus or pointer delivery. Declare the payload type once and register its handler on each explorer used for discovery or replay:
+
+```rust
+use bevy_bombadil::{CustomAction, Explorer};
+
+const SET_VALUE: CustomAction<i32> = CustomAction::new("set_value");
+let mut explorer = Explorer::new(42);
+explorer.register_action(&SET_VALUE, |world, value| {
+    world.resource_mut::<Settings>().set_value(value);
+    Ok(())
+})?;
+let failure = explorer.run_with(build_app, |_, actions| {
+    actions.push(SET_VALUE.action(11)?);
+    Ok(())
+})?;
+```
+
+A custom action stores its stable name and concrete Serde payload in the V1 trace. Replay decodes the payload, calls the handler on the fresh app's world, then performs one update and checks properties (`Phase::Custom`). Shrinking removes whole actions, not fields inside the payload. Keep the handler deterministic and validate before mutating. An unknown action, incompatible payload, or handler error is an execution error, not a violation. Only register commands you trust the replay to invoke. Keep using device actions for tests of picking, focus, or key handling.
+
 ## Weight action groups
 
 Use `run_weighted` when the number of available targets shouldn't determine how often a kind of action is tried. Each `offer` defines one group for this step:

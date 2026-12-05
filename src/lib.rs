@@ -65,9 +65,9 @@ pub use temporal::{Formula, PendingResponse, ResponseWithin, TemporalProperty};
 pub use trace::Reproduction;
 
 pub use explorer::{
-    Action, ActionGroups, CheckedExplorer, Counterexample, Explorer, FuzzActions, FuzzOptions,
-    FuzzReport, Phase, ReplayChecks, ReplayCounts, ShrinkOutcome, SwarmGroups, Verdict,
-    button_centers, fuzz_parallel,
+    Action, ActionGroups, CheckedExplorer, Counterexample, CustomAction, Explorer, FuzzActions,
+    FuzzOptions, FuzzReport, Phase, ReplayChecks, ReplayCounts, ShrinkOutcome, SwarmGroups,
+    Verdict, button_centers, fuzz_parallel,
 };
 
 #[cfg(test)]

@@ -1,5 +1,7 @@
 mod calibration;
+mod custom;
 pub use calibration::{ReplayChecks, ReplayCounts, ShrinkOutcome};
+pub use custom::CustomAction;
 mod campaign;
 mod fuzz;
 pub use fuzz::{FuzzOptions, FuzzReport, fuzz_parallel};
@@ -76,6 +78,8 @@ pub enum Action {
         button: MouseButton,
         state: ButtonState,
     },
+    /// App-defined command. The payload is RON encoded by [`CustomAction::action`].
+    Custom { name: String, payload: String },
     /// Advance one frame without changing device state.
     Tick,
 }
@@ -98,6 +102,9 @@ impl fmt::Display for Action {
             } => write!(f, "KeyEdge({key_code:?}, {logical_key:?}, {state:?})"),
             Self::MouseMove { position } => write!(f, "MouseMove({}, {})", position.x, position.y),
             Self::MouseEdge { button, state } => write!(f, "MouseEdge({button:?}, {state:?})"),
+            Self::Custom { name, payload } => {
+                write!(f, "Custom({name:?}, {})", payload.escape_debug())
+            }
             Self::Tick => write!(f, "Tick"),
         }
     }
@@ -111,6 +118,7 @@ pub enum Phase {
     Press,
     Release,
     Tick,
+    Custom,
 }
 
 /// Observed failure, shortened when replay confirms the same diagnostic.
@@ -152,6 +160,7 @@ pub struct Explorer {
     seed: u64,
     steps: usize,
     invariants: Vec<(String, InvariantFn)>,
+    handlers: custom::Handlers,
     replay_checks: u8,
 }
 
@@ -161,6 +170,7 @@ impl Explorer {
             seed,
             steps: 25,
             invariants: Vec::new(),
+            handlers: custom::Handlers::new(),
             replay_checks: 0,
         }
     }
@@ -192,6 +202,7 @@ impl Explorer {
             seed: self.seed,
             steps: self.steps,
             invariants: &self.invariants,
+            handlers: &self.handlers,
             replay_checks: self.replay_checks,
             properties,
         }
@@ -290,6 +301,7 @@ pub struct CheckedExplorer<'a> {
     seed: u64,
     steps: usize,
     invariants: &'a [(String, InvariantFn)],
+    handlers: &'a custom::Handlers,
     replay_checks: u8,
     properties: &'a [TemporalProperty],
 }
@@ -612,6 +624,16 @@ impl CheckedExplorer<'_> {
             Action::MouseMove { position } => self.inputs(trial, trace, [Input::Move(*position)]),
             Action::MouseEdge { button, state } => {
                 self.inputs(trial, trace, [Input::Button(*button, *state)])
+            }
+            Action::Custom { name, payload } => {
+                let step = trace.len();
+                let handle = self
+                    .handlers
+                    .get(name.as_str())
+                    .ok_or_else(|| format!("step {step}: unknown custom action {name:?}"))?;
+                handle(trial.app.world_mut(), payload)
+                    .map_err(|e| format!("step {step}: custom action {name:?}: {e}"))?;
+                Ok(self.update(trial, Phase::Custom, trace).err())
             }
             Action::Tick => Ok(self.update(trial, Phase::Tick, trace).err()),
             Action::ClickButton { label, .. } => {
