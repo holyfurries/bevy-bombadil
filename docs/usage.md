@@ -168,6 +168,18 @@ let checked = explorer.checking(&properties);
 
 `always_when` starts an independent check on **each** update where its guard is true, including startup. Earlier checks still run if the guard becomes false. Use `always(name)` without a guard. Compose formulas with `and`, `or`, and nested `next`. A known false conjunct or true disjunct decides the result immediately. Otherwise, if the trace ends too soon, `Verdict::Pending` reports each outstanding check and how many more updates it can need. Formulas can be registered alongside `ResponseWithin` rules.
 
+### Implication with a temporal condition
+
+`a.implies(b)` starts both formulas on the same update. For example, an edit that is still dirty on the **next** update must show a save indicator within two game seconds of the **edit**:
+
+```rust
+let property = Formula::now(dirty).next()
+    .implies(Formula::eventually(save_indicator).within(Duration::from_secs(2)))
+    .always_when("persistent edit shows save indicator", edited);
+```
+
+If the edit is clean on the next update, no indicator is required. An indicator on the edit update already satisfies the rule. Otherwise the implication fails only when the condition is known true and the consequent is known false. Use `!formula` for negation: it flips pass and failure but leaves a pending check pending.
+
 ### Wait for a condition without a deadline
 
 `Formula::eventually(predicate)` accepts a witness on the current update or any later update. For example, `Formula::eventually(saved).always_when("save completes", requested)` starts waiting when `requested` holds. Use `.next()` on the eventual formula if the request update itself must not count. Compose it with `and` or `or` as usual.

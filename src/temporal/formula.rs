@@ -10,6 +10,7 @@ enum Node {
     Now(Box<dyn Fn(&World) -> bool>),
     Eventually(Formula),
     Next(Formula),
+    Not(Formula),
     Within(Duration, Formula),
     Binary(Operator, Formula, Formula),
 }
@@ -18,6 +19,18 @@ enum Node {
 enum Operator {
     And,
     Or,
+}
+
+impl std::ops::Not for Formula {
+    type Output = Self;
+
+    /// Negate a verdict without resolving a pending obligation early.
+    fn not(self) -> Self {
+        match self.0.as_ref() {
+            Node::Not(inner) => inner.clone(),
+            _ => Self(Rc::new(Node::Not(self))),
+        }
+    }
 }
 
 impl Formula {
@@ -54,6 +67,12 @@ impl Formula {
         Self(Rc::new(Node::Binary(Operator::Or, self, other)))
     }
 
+    /// Both operands start on the same update. A false antecedent or true
+    /// consequent satisfies the implication, even if the other is still pending.
+    pub fn implies(self, consequent: Self) -> Self {
+        (!self).or(consequent)
+    }
+
     /// Start a separate check on every update, including startup.
     pub fn always(self, name: impl Into<String>) -> TemporalProperty {
         self.always_when(name, |_| true)
@@ -82,6 +101,7 @@ impl Formula {
                 Evaluation::search(body, std::iter::once_with(|| body.evaluate(world)))?
             }
             Node::Next(formula) => Evaluation::Later(formula.clone()),
+            Node::Not(formula) => formula.evaluate(world)?.negated(),
             Node::Within(limit, formula) => {
                 let now = virtual_now(world)?;
                 formula
@@ -99,7 +119,7 @@ impl Formula {
             Node::Now(_) => Some(0),
             Node::Eventually(_) => None,
             Node::Next(f) => f.horizon()?.checked_add(1),
-            Node::Within(_, f) => f.horizon(),
+            Node::Within(_, f) | Node::Not(f) => f.horizon(),
             Node::Binary(_, a, b) => Some(a.horizon()?.max(b.horizon()?)),
         }
     }
@@ -116,6 +136,7 @@ fn virtual_now(world: &World) -> Result<Duration, String> {
 enum Evaluation {
     Known(bool),
     Later(Formula),
+    Not(Box<Self>),
     Deadline(Duration, Box<Self>),
     Search { body: Formula, attempts: Vec<Self> },
     Binary(Operator, Box<(Self, Self)>),
@@ -161,6 +182,14 @@ impl Evaluation {
         })
     }
 
+    fn negated(self) -> Self {
+        match self {
+            Self::Known(value) => Self::Known(!value),
+            Self::Not(inner) => *inner,
+            pending => Self::Not(Box::new(pending)),
+        }
+    }
+
     fn bounded(self, deadline: Duration, now: Duration) -> Self {
         match self {
             Self::Known(_) => self,
@@ -173,6 +202,7 @@ impl Evaluation {
         match self {
             Self::Known(_) => Ok(self),
             Self::Later(f) => f.evaluate(world),
+            Self::Not(inner) => Ok(inner.advance(world)?.negated()),
             Self::Search { body, attempts } => {
                 let existing = attempts.into_iter().map(|a| a.advance(world));
                 Self::search(
@@ -213,6 +243,7 @@ impl Evaluation {
                     && left.len() == right.len()
                     && left.iter().zip(right).all(|(a, b)| a.same_future(b))
             }
+            (Self::Not(left), Self::Not(right)) => left.same_future(right),
             (Self::Later(left), Self::Later(right)) => Rc::ptr_eq(&left.0, &right.0),
             (Self::Binary(a, left), Self::Binary(b, right)) => {
                 a == b && left.0.same_future(&right.0) && left.1.same_future(&right.1)
@@ -225,7 +256,7 @@ impl Evaluation {
             Self::Known(_) => Some(0),
             Self::Search { .. } => None,
             Self::Later(f) => f.horizon()?.checked_add(1),
-            Self::Deadline(_, rest) => rest.remaining(),
+            Self::Deadline(_, rest) | Self::Not(rest) => rest.remaining(),
             Self::Binary(_, pair) => Some(pair.0.remaining()?.max(pair.1.remaining()?)),
         }
     }

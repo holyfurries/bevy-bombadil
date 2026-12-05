@@ -248,6 +248,76 @@ fn eventual_witness_cannot_satisfy_next_early_or_hide_a_false_conjunct() {
 }
 
 #[test]
+fn implication_starts_the_indicator_deadline_at_the_edit() {
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+    let step = Duration::from_millis(100);
+    let build = || {
+        let mut app = app();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(step));
+        app
+    };
+    let explorer = Explorer::new(42);
+    let ticks = [Action::Tick, Action::Tick, Action::Tick];
+    for (dirty, indicator_frame, should_pass) in [
+        (false, 9, true),
+        (true, 1, true),
+        (true, 3, true),
+        (true, 4, false),
+    ] {
+        let properties = [Formula::now(move |_| dirty)
+            .next()
+            .implies(
+                Formula::eventually(move |w| w.resource::<Frame>().0 == indicator_frame)
+                    .within(step * 2),
+            )
+            .always_when("persistent edit shows save indicator", |w| {
+                w.resource::<Frame>().0 == 1
+            })];
+        let checked = explorer.checking(&properties);
+        let startup = checked.replay(build, &[]).unwrap();
+        if indicator_frame == 1 {
+            assert!(matches!(startup, Verdict::Passed));
+        } else {
+            assert!(matches!(startup, Verdict::Pending(_)));
+        }
+        if !dirty {
+            assert!(matches!(
+                checked.replay(build, &ticks[..1]).unwrap(),
+                Verdict::Passed
+            ));
+        }
+        match checked.replay(build, &ticks).unwrap() {
+            Verdict::Passed if should_pass => (),
+            Verdict::Violated(f) if !should_pass => {
+                assert_eq!(f.trace.len(), 2);
+                assert!(matches!(
+                    checked.reproduce(build, &f).unwrap(),
+                    Reproduction::Reproduced
+                ));
+            }
+            other => panic!("unexpected implication verdict: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn negated_future_stays_pending_until_its_witness() {
+    let properties =
+        [(!Formula::eventually(|w| w.resource::<Frame>().0 == 4)).always("no witness")];
+    let explorer = Explorer::new(7);
+    let checked = explorer.checking(&properties);
+    let ticks = [Action::Tick, Action::Tick, Action::Tick];
+    assert!(
+        matches!(checked.replay(app, &ticks[..2]).unwrap(), Verdict::Pending(p) if p.len() == 1 && p[0].updates_remaining.is_none())
+    );
+    assert!(
+        matches!(checked.replay(app, &ticks).unwrap(), Verdict::Violated(f) if f.trace == ticks)
+    );
+}
+
+#[test]
 fn boolean_composition_resolves_as_soon_as_the_result_is_known() {
     let explorer = Explorer::new(0);
     let start = |w: &World| w.resource::<Frame>().0 == 1;
