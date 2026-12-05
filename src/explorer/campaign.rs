@@ -71,7 +71,7 @@ impl CheckedExplorer<'_> {
         &self,
         runs: u32,
         directory: &Path,
-        explore: impl Fn(&Self) -> Result<Verdict, String>,
+        explore: impl Fn(&CheckedExplorer<'_>) -> Result<Verdict, String>,
     ) -> Result<CampaignReport, String> {
         let last = runs
             .checked_sub(1)
@@ -84,7 +84,7 @@ impl CheckedExplorer<'_> {
             .map_err(|e| format!("create campaign directory {}: {e}", directory.display()))?;
         let mut report = CampaignReport::default();
         for seed in self.seed..=last_seed {
-            let run = Self { seed, ..*self };
+            let run = self.artifact_run(seed, directory);
             match explore(&run).map_err(|e| format!("seed {seed}: {e}"))? {
                 Verdict::Passed => report.passed.push(seed),
                 Verdict::Pending(obligations) => report.pending.push((seed, obligations)),
@@ -134,6 +134,9 @@ mod tests {
         };
         let explorer = Explorer::new(0)
             .with_steps(1)
+            .with_failure_reports([crate::Observation::new("selected", |w| {
+                w.resource::<Selection>().0.clone().unwrap_or_default()
+            })])
             .with_invariant("no fail", |w| {
                 if w.resource::<Selection>().0.as_deref() == Some("Fail") {
                     Err("Fail pressed".into())
@@ -177,6 +180,14 @@ mod tests {
             report.violations.iter().map(|v| v.seed).collect::<Vec<_>>(),
             [0, 3]
         );
+        for seed in [1, 2] {
+            assert!(
+                !directory
+                    .path()
+                    .join(format!("seed-{seed}.original.txt"))
+                    .exists()
+            );
+        }
         let swarm_dir = tempfile::tempdir().unwrap();
         let swarm = checked
             .campaign_swarm(16, swarm_dir.path(), build, |_, groups| {
@@ -195,6 +206,15 @@ mod tests {
             .unwrap();
         assert!(!swarm.violations.is_empty() && !swarm.pending.is_empty());
         for violation in report.violations.into_iter().chain(swarm.violations) {
+            let timeline =
+                std::fs::read_to_string(violation.path.with_extension("original.txt")).unwrap();
+            assert!(
+                timeline.starts_with(&format!("Original discovery (seed {})\n", violation.seed))
+            );
+            assert!(
+                timeline.contains("Press | selected:  -> Fail"),
+                "{timeline}"
+            );
             let saved = Counterexample::load(&violation.path).unwrap();
             assert_eq!(saved.seed, violation.seed);
             assert_eq!(saved.invariant, violation.property);

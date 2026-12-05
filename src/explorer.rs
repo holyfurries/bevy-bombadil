@@ -161,6 +161,7 @@ pub struct Explorer {
     steps: usize,
     invariants: Vec<(String, InvariantFn)>,
     handlers: custom::Handlers,
+    failure_observations: Option<Vec<crate::Observation<'static>>>,
     replay_checks: u8,
 }
 
@@ -171,12 +172,23 @@ impl Explorer {
             steps: 25,
             invariants: Vec::new(),
             handlers: custom::Handlers::new(),
+            failure_observations: None,
             replay_checks: 0,
         }
     }
 
     pub fn with_steps(mut self, steps: usize) -> Self {
         self.steps = steps;
+        self
+    }
+
+    /// In campaigns and timed fuzz sessions, publish an original discovery timeline
+    /// next to each failing seed's RON file. An empty list still records inputs and phases.
+    pub fn with_failure_reports(
+        mut self,
+        observations: impl IntoIterator<Item = crate::Observation<'static>>,
+    ) -> Self {
+        self.failure_observations = Some(observations.into_iter().collect());
         self
     }
 
@@ -203,6 +215,8 @@ impl Explorer {
             steps: self.steps,
             invariants: &self.invariants,
             handlers: &self.handlers,
+            failure_observations: self.failure_observations.as_deref(),
+            artifact_directory: None,
             replay_checks: self.replay_checks,
             properties,
         }
@@ -302,6 +316,8 @@ pub struct CheckedExplorer<'a> {
     steps: usize,
     invariants: &'a [(String, InvariantFn)],
     handlers: &'a custom::Handlers,
+    failure_observations: Option<&'a [crate::Observation<'a>]>,
+    artifact_directory: Option<&'a std::path::Path>,
     replay_checks: u8,
     properties: &'a [TemporalProperty],
 }
@@ -313,6 +329,18 @@ struct Trial<'a> {
 }
 
 impl CheckedExplorer<'_> {
+    fn artifact_run<'a>(
+        &'a self,
+        seed: u64,
+        directory: &'a std::path::Path,
+    ) -> CheckedExplorer<'a> {
+        CheckedExplorer {
+            seed,
+            artifact_directory: Some(directory),
+            ..*self
+        }
+    }
+
     fn trial<'a>(&'a self, app: App, recorder: Option<crate::inspect::Recorder<'a>>) -> Trial<'a> {
         Trial {
             recorder,
@@ -477,6 +505,20 @@ impl CheckedExplorer<'_> {
         on_violation: impl FnOnce(),
         capture: Option<(&std::path::Path, &[crate::Observation<'_>])>,
     ) -> Result<Verdict, String> {
+        let automatic =
+            self.artifact_directory
+                .zip(self.failure_observations)
+                .map(|(dir, observations)| {
+                    (
+                        dir.join(format!("seed-{}.original.txt", self.seed)),
+                        observations,
+                    )
+                });
+        let capture = capture.or_else(|| {
+            automatic
+                .as_ref()
+                .map(|(path, observations)| (path.as_path(), *observations))
+        });
         let mut buffer = String::new();
         let mut report = capture
             .map(|(path, _)| {
@@ -500,6 +542,16 @@ impl CheckedExplorer<'_> {
             if let Some(failure) = failure {
                 on_violation();
                 if let Some(report) = report {
+                    // Do not pair a new timeline with an older standalone reproducer.
+                    if let Some(dir) = self.artifact_directory {
+                        let trace = dir.join(format!("seed-{}.ron", self.seed));
+                        if trace
+                            .try_exists()
+                            .map_err(|e| format!("check {}: {e}", trace.display()))?
+                        {
+                            return Err(format!("trace already exists: {}", trace.display()));
+                        }
+                    }
                     report
                         .publish(&failure)
                         .map_err(|e| format!("publish discovery report: {e}"))?;

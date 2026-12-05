@@ -117,7 +117,7 @@ impl CheckedExplorer<'_> {
         let mut report = FuzzReport::default();
         while !stop.load(Ordering::Relaxed) && session.elapsed() < options.time_limit_fuzz {
             let seed = seeds.next_u64();
-            let run = Self { seed, ..*self };
+            let run = self.artifact_run(seed, directory);
             let start = Instant::now();
             let mut groups = if options.swarm {
                 FuzzActions::new(seed)
@@ -229,13 +229,17 @@ mod tests {
             |explorer| {
                 let worker_fails = explorer.seed == 42;
                 (
-                    explorer.with_invariant("no second update", move |world| {
-                        if worker_fails && world.resource::<Frame>().0 == 2 {
-                            Err("action failed".into())
-                        } else {
-                            Ok(())
-                        }
-                    }),
+                    explorer
+                        .with_failure_reports([crate::Observation::new("frame", |w| {
+                            w.resource::<Frame>().0
+                        })])
+                        .with_invariant("no second update", move |world| {
+                            if worker_fails && world.resource::<Frame>().0 == 2 {
+                                Err("action failed".into())
+                            } else {
+                                Ok(())
+                            }
+                        }),
                     vec![],
                 )
             },
@@ -258,6 +262,8 @@ mod tests {
         let path = directory
             .path()
             .join(format!("worker-0/seed-{}.ron", Rng::new(42).next_u64()));
+        let timeline = std::fs::read_to_string(path.with_extension("original.txt")).unwrap();
+        assert!(timeline.contains("1 Tick Tick | frame: 1 -> 2\nViolation at step 1 (Tick)"));
         assert_eq!(Counterexample::load(path).unwrap().trace, [Action::Tick]);
     }
 

@@ -179,7 +179,12 @@ impl<'a> DiscoveryReport<'a> {
             failure.invariant,
             failure.message.escape_debug()
         )?;
-        self.file.persist_noclobber(self.path)?;
+        self.file.persist_noclobber(self.path).map_err(|e| {
+            std::io::Error::new(
+                e.error.kind(),
+                format!("{}: {}", self.path.display(), e.error),
+            )
+        })?;
         Ok(())
     }
 }

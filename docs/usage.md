@@ -188,6 +188,8 @@ Only `Shortened` writes the output. Every shorter trace must reproduce on a fres
 
 ## Keep the original discovery timeline for offline inspection
 
+For campaigns or timed fuzzing, configure the explorer with `with_failure_reports([Observation::new("selection", |w| w.resource::<Selection>().0)])`. Each failing seed produces two sibling files: `seed-N.original.txt` (the discovery timeline) and `seed-N.ron` (the reproducer). Passing, pending, and interrupted runs publish neither. For `fuzz_parallel`, configure observations inside the worker factory; each worker writes to its own directory. Reports are off by default. Use `with_failure_reports([])` to record actions and phases without named values.
+
 For a fixed-step generated run, replace `checked.run_with(build_app, generate)` with `checked.run_with_report(build_app, generate, &observations, "original.txt")`. The report records the seed, startup, every completed update through the first violation, the actions and phases, changes to your named observations, and the original failure diagnostic. Observations run immediately after an update, before properties are checked. Only include values you intend to share in CI artifacts.
 
 The parent directory must exist. A report is published only for a violation and never overwrites an existing file. On `Verdict::Violated(failure)`, save `failure.save("short.ron")` as usual. Upload both artifacts: open `original.txt` in any text viewer to see **what discovery observed**, even if the app has changed. Replay `short.ron` to see **what the minimized inputs do now**. The two sequences need not have the same length.
