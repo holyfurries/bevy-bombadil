@@ -2,6 +2,7 @@ use super::{CheckedExplorer, FuzzActions, Rng, Verdict};
 use bevy::prelude::{App, World};
 use std::{
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -9,6 +10,8 @@ use std::{
 #[derive(Debug, Clone, Copy)]
 pub struct FuzzOptions {
     pub swarm: bool,
+    /// Stop the session when a worker observes a property violation. Artifacts are still saved.
+    pub exit_on_violation: bool,
     pub time_limit_fuzz: Duration,
     pub time_limit_run: Duration,
 }
@@ -17,6 +20,7 @@ impl Default for FuzzOptions {
     fn default() -> Self {
         Self {
             swarm: false,
+            exit_on_violation: false,
             time_limit_fuzz: Duration::from_secs(300),
             time_limit_run: Duration::from_secs(30),
         }
@@ -44,6 +48,8 @@ pub fn fuzz_parallel(
     generate: impl Fn(&mut World, &mut FuzzActions) -> Result<(), String> + Sync,
 ) -> Result<FuzzReport, String> {
     let directory = directory.as_ref();
+    let stop = AtomicBool::new(false);
+    let stop = &stop;
     std::thread::scope(|scope| {
         let mut workers = Vec::new();
         let mut seeds = Rng::new(seed);
@@ -57,7 +63,7 @@ pub fn fuzz_parallel(
                         let (explorer, properties) = configure(super::Explorer::new(seed));
                         explorer
                             .checking(&properties)
-                            .fuzz(options, path, build_app, generate)
+                            .fuzz_worker(options, &path, build_app, generate, stop)
                     })
                     .map_err(|error| format!("spawn worker {index}: {error}"))?,
             );
@@ -84,16 +90,32 @@ impl CheckedExplorer<'_> {
         build_app: impl Fn() -> App,
         generate: impl Fn(&mut World, &mut FuzzActions) -> Result<(), String>,
     ) -> Result<FuzzReport, String> {
+        self.fuzz_worker(
+            options,
+            directory.as_ref(),
+            build_app,
+            generate,
+            &AtomicBool::new(false),
+        )
+    }
+
+    fn fuzz_worker(
+        &self,
+        options: FuzzOptions,
+        directory: &Path,
+        build_app: impl Fn() -> App,
+        generate: impl Fn(&mut World, &mut FuzzActions) -> Result<(), String>,
+        stop: &AtomicBool,
+    ) -> Result<FuzzReport, String> {
         if options.time_limit_run.is_zero() {
             return Err("time_limit_run must be positive".into());
         }
-        let directory = directory.as_ref();
         std::fs::create_dir_all(directory)
             .map_err(|e| format!("create {}: {e}", directory.display()))?;
         let session = Instant::now();
         let mut seeds = Rng::new(self.seed);
         let mut report = FuzzReport::default();
-        while session.elapsed() < options.time_limit_fuzz {
+        while !stop.load(Ordering::Relaxed) && session.elapsed() < options.time_limit_fuzz {
             let seed = seeds.next_u64();
             let run = Self { seed, ..*self };
             let start = Instant::now();
@@ -103,18 +125,29 @@ impl CheckedExplorer<'_> {
                 FuzzActions::unrestricted()
             };
             let steps = std::iter::from_fn(|| {
-                (start.elapsed() < options.time_limit_run
+                (!stop.load(Ordering::Relaxed)
+                    && start.elapsed() < options.time_limit_run
                     && session.elapsed() < options.time_limit_fuzz)
                     .then_some(())
             });
             match run
-                .run_selecting_until(&build_app, steps, |world, rng| {
-                    groups.clear();
-                    generate(world, &mut groups)?;
-                    groups.choose(rng)
-                })
+                .run_selecting_until(
+                    &build_app,
+                    steps,
+                    |world, rng| {
+                        groups.clear();
+                        generate(world, &mut groups)?;
+                        groups.choose(rng)
+                    },
+                    || {
+                        if options.exit_on_violation {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                    },
+                )
                 .map_err(|e| format!("seed {seed}: {e}"))?
             {
+                Verdict::Passed | Verdict::Pending(_) if stop.load(Ordering::Relaxed) => break,
                 Verdict::Passed => report.passed += 1,
                 Verdict::Pending(_) => report.pending += 1,
                 Verdict::Violated(failure) => {
@@ -178,6 +211,57 @@ mod tests {
         }
         assert_ne!(seeds[0], seeds[1]);
     }
+
+    #[test]
+    fn exit_on_violation_stops_the_other_worker_and_keeps_the_trace() {
+        let directory = tempfile::tempdir().unwrap();
+        let options = FuzzOptions {
+            exit_on_violation: true,
+            time_limit_fuzz: Duration::from_secs(2),
+            ..Default::default()
+        };
+        let report = fuzz_parallel(
+            42,
+            2.try_into().unwrap(),
+            options,
+            directory.path(),
+            |explorer| {
+                let worker_fails = explorer.seed == 42;
+                (
+                    explorer.with_invariant("no second update", move |world| {
+                        if worker_fails && world.resource::<Frame>().0 == 2 {
+                            Err("action failed".into())
+                        } else {
+                            Ok(())
+                        }
+                    }),
+                    vec![],
+                )
+            },
+            || {
+                let mut app = App::new();
+                app.init_resource::<Frame>()
+                    .add_systems(Update, |mut frame: ResMut<Frame>| frame.0 += 1);
+                app
+            },
+            |_, actions| {
+                actions.offer("wait", 1, [Action::Tick]);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (report.violations, report.passed, report.pending),
+            (1, 0, 0)
+        );
+        let path = directory
+            .path()
+            .join(format!("worker-0/seed-{}.ron", Rng::new(42).next_u64()));
+        assert_eq!(Counterexample::load(path).unwrap().trace, [Action::Tick]);
+    }
+
+    #[derive(Resource, Default)]
+    struct Frame(u32);
 
     #[test]
     fn timed_fuzz_saves_replayable_runs_without_a_step_budget() {

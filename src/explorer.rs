@@ -441,7 +441,7 @@ impl CheckedExplorer<'_> {
         build_app: impl Fn() -> App,
         select: impl FnMut(&mut World, &mut Rng) -> Result<Action, String>,
     ) -> Result<Verdict, String> {
-        self.run_selecting_until(build_app, (0..self.steps).map(|_| ()), select)
+        self.run_selecting_until(build_app, (0..self.steps).map(|_| ()), select, || {})
     }
 
     fn run_selecting_until(
@@ -449,10 +449,12 @@ impl CheckedExplorer<'_> {
         build_app: impl Fn() -> App,
         steps: impl Iterator<Item = ()>,
         mut select: impl FnMut(&mut World, &mut Rng) -> Result<Action, String>,
+        on_violation: impl FnOnce(),
     ) -> Result<Verdict, String> {
         let mut trial = self.trial(build_app(), None);
         let mut trace = Vec::new();
         if let Err(failure) = self.update(&mut trial, Phase::Startup, &trace) {
+            on_violation();
             return Ok(Verdict::Violated(
                 self.finalize_failure(&build_app, failure),
             ));
@@ -461,6 +463,7 @@ impl CheckedExplorer<'_> {
         for () in steps {
             trace.push(select(trial.app.world_mut(), &mut rng)?);
             if let Some(failure) = self.execute(&mut trial, &trace)? {
+                on_violation();
                 return Ok(Verdict::Violated(
                     self.finalize_failure(&build_app, failure),
                 ));

@@ -101,6 +101,8 @@ let report = checked.fuzz(options, "failures", build_app, |world, actions| {
 assert_eq!(report.violations, 0);
 ```
 
+By default fuzzing continues after a violation. Set `exit_on_violation: true` to stop the entire session at the first observed failure, including parallel workers. The failing worker still shrinks and saves its trace. A worker already handling another failure can save its trace too. An interrupted run is not counted as passing.
+
 The defaults are five minutes total, thirty seconds per run, and swarm off. `with_steps` applies to step-based exploration, not timed fuzzing. Deadlines are checked between actions, so they cannot interrupt a stuck Bevy update. Wall time can change how many actions fit in a run. Replay the saved `seed-*.ron` file rather than relying on the seed alone. Use a fresh output directory for a new session: existing traces are never overwritten.
 
 For parallel headless runs, call `fuzz_parallel(seed, parallelism, options, directory, configure, build_app, generate)` with a nonzero worker count. `configure` receives a seeded `Explorer` and returns it with its `Vec<ResponseWithin>`. Each worker constructs its own apps and properties, runs its own time budget, and writes traces under `worker-N/`. Use the single-worker method if your app requires the process main thread.
