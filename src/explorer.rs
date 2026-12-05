@@ -8,8 +8,10 @@ pub use fuzz::{FuzzOptions, FuzzReport, fuzz_parallel};
 mod groups;
 pub use groups::{ActionGroups, FuzzActions, SwarmGroups};
 mod input;
+mod parallel_shrink;
 pub use campaign::{CampaignReport, SavedViolation};
 use input::Input;
+pub use parallel_shrink::shrink_parallel;
 
 use crate::temporal::{Monitor, PendingResponse, TemporalProperty};
 use bevy::{

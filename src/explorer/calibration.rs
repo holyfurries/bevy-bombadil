@@ -2,6 +2,7 @@ use super::{CheckedExplorer, Counterexample};
 use crate::Reproduction;
 use bevy::prelude::App;
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 use std::{fmt, path::Path};
 
 /// Counts fresh replays only, not the discovery run or shrink search attempts.
@@ -100,6 +101,67 @@ impl CheckedExplorer<'_> {
         output: &Path,
         expired: impl Fn() -> bool,
     ) -> Result<ShrinkOutcome, String> {
+        let search = |best: &mut Counterexample, attempts| {
+            for deletion in super::deletion_ranges(best.trace.len()) {
+                if expired() {
+                    break;
+                }
+                if let Some(actual) =
+                    self.confirm_deletion(&build_app, best, deletion, attempts, &expired)
+                {
+                    return promote(best, actual, output);
+                }
+            }
+            Ok(false)
+        };
+        self.shrink_using(&build_app, input, output, &expired, search)
+    }
+
+    pub(super) fn confirm_deletion(
+        &self,
+        build: &impl Fn() -> App,
+        best: &Counterexample,
+        deletion: Range<usize>,
+        attempts: u8,
+        expired: &impl Fn() -> bool,
+    ) -> Option<Counterexample> {
+        let run = Self {
+            seed: best.seed,
+            ..*self
+        };
+        let mut candidate = best.trace.clone();
+        candidate.drain(deletion);
+        let super::Verdict::Violated(mut actual) =
+            run.replay_until(build, &candidate, None, expired).ok()??
+        else {
+            return None;
+        };
+        if !actual.same_violation(best) {
+            return None;
+        }
+        for _ in 0..attempts {
+            if !matches!(run.replay_until(build, &actual.trace, None, expired), Ok(Some(super::Verdict::Violated(check))) if check.same_violation(&actual) && check.trace.len() == actual.trace.len())
+            {
+                return None;
+            }
+        }
+        let mut checks = best.replay_checks.expect("baseline was calibrated");
+        checks.shortened = Some(ReplayCounts {
+            matched: attempts,
+            ..Default::default()
+        });
+        actual.replay_checks = Some(checks);
+        Some(actual)
+    }
+
+    pub(super) fn shrink_using(
+        &self,
+        build_app: &impl Fn() -> App,
+        input: &Path,
+        output: &Path,
+        expired: &impl Fn() -> bool,
+        mut search: impl FnMut(&mut Counterexample, u8) -> Result<bool, String>,
+    ) -> Result<ShrinkOutcome, String> {
         let mut best =
             Counterexample::load(input).map_err(|e| format!("load {}: {e}", input.display()))?;
         let run = Self {
@@ -109,7 +171,7 @@ impl CheckedExplorer<'_> {
         let original_steps = best.trace.len();
         let attempts = self.replay_checks.max(1);
         for _ in 0..attempts {
-            match run.replay_until(&build_app, &best.trace, None, &expired)? {
+            match run.replay_until(build_app, &best.trace, None, expired)? {
                 None => return Err("shrinking timed out before calibration finished".into()),
                 Some(super::Verdict::Violated(actual))
                     if actual.same_violation(&best) && actual.trace.len() == original_steps => {}
@@ -135,40 +197,9 @@ impl CheckedExplorer<'_> {
         best.save(output)
             .map_err(|e| format!("publish baseline {}: {e}", output.display()))?;
 
-        'search: loop {
-            'candidate: for deletion in super::deletion_ranges(best.trace.len()) {
-                if expired() {
-                    return Ok(ShrinkOutcome::TimeLimit {
-                        original_steps,
-                        failure: best,
-                    });
-                }
-                let mut candidate = best.trace.clone();
-                candidate.drain(deletion);
-                let Ok(Some(super::Verdict::Violated(mut actual))) =
-                    run.replay_until(&build_app, &candidate, None, &expired)
-                else {
-                    continue;
-                };
-                if !actual.same_violation(&best) {
-                    continue;
-                }
-                for _ in 0..attempts {
-                    if !matches!(run.replay_until(&build_app, &actual.trace, None, &expired), Ok(Some(super::Verdict::Violated(check))) if check.same_violation(&actual) && check.trace.len() == actual.trace.len())
-                    {
-                        continue 'candidate;
-                    }
-                }
-                actual.replay_checks = Some(ReplayChecks {
-                    original: matched,
-                    shortened: Some(matched),
-                });
-                actual
-                    .stage(output)
-                    .and_then(|file| file.persist(output).map_err(Into::into))
-                    .map_err(|e| format!("replace {}: {e}", output.display()))?;
-                best = actual;
-                continue 'search;
+        loop {
+            if !expired() && search(&mut best, attempts)? {
+                continue;
             }
             return Ok(if expired() {
                 ShrinkOutcome::TimeLimit {
@@ -241,6 +272,23 @@ impl CheckedExplorer<'_> {
         }
         counts
     }
+}
+
+// Only the coordinator may replace a checkpoint. A result can be valid but stale.
+pub(super) fn promote(
+    best: &mut Counterexample,
+    candidate: Counterexample,
+    output: &Path,
+) -> Result<bool, String> {
+    if candidate.trace.len() >= best.trace.len() {
+        return Ok(false);
+    }
+    candidate
+        .stage(output)
+        .and_then(|file| file.persist(output).map_err(Into::into))
+        .map_err(|e| format!("replace {}: {e}", output.display()))?;
+    *best = candidate;
+    Ok(true)
 }
 
 #[cfg(test)]
