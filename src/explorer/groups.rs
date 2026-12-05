@@ -12,14 +12,25 @@ pub struct ActionGroups {
 /// Weighted action families offered at the current step of a swarm run.
 /// Use the same family name across steps, even when its targets change.
 /// Membership depends on the run seed and name, never the order of offers.
-pub struct SwarmGroups {
+pub struct FuzzActions {
     salt: u64,
     probability_bps: u64,
     included: ActionGroups,
     fallback: ActionGroups,
 }
 
-impl SwarmGroups {
+/// Named offers for explicit swarm runs.
+pub type SwarmGroups = FuzzActions;
+
+impl FuzzActions {
+    pub(super) fn unrestricted() -> Self {
+        Self {
+            salt: 0,
+            probability_bps: 10_000,
+            included: ActionGroups::default(),
+            fallback: ActionGroups::default(),
+        }
+    }
     pub(super) fn new(seed: u64) -> Self {
         let mut profile = Rng::new(seed ^ 0xe208_83c1_8c6b_44bd);
         Self {
@@ -32,6 +43,9 @@ impl SwarmGroups {
 
     /// Whether the run's profile includes this family (before step-local fallback).
     pub fn includes(&self, family: &str) -> bool {
+        if self.probability_bps == 10_000 {
+            return true;
+        }
         // Fixed FNV-1a over the name, then SplitMix with the run salt: no process-random hash state.
         let hash = family.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)

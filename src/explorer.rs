@@ -1,8 +1,10 @@
 mod calibration;
 pub use calibration::{ReplayChecks, ReplayCounts};
 mod campaign;
+mod fuzz;
+pub use fuzz::{FuzzOptions, FuzzReport, fuzz_parallel};
 mod groups;
-pub use groups::{ActionGroups, SwarmGroups};
+pub use groups::{ActionGroups, FuzzActions, SwarmGroups};
 mod input;
 pub use campaign::{CampaignReport, SavedViolation};
 use input::Input;
@@ -437,6 +439,15 @@ impl CheckedExplorer<'_> {
     fn run_selecting(
         &self,
         build_app: impl Fn() -> App,
+        select: impl FnMut(&mut World, &mut Rng) -> Result<Action, String>,
+    ) -> Result<Verdict, String> {
+        self.run_selecting_until(build_app, (0..self.steps).map(|_| ()), select)
+    }
+
+    fn run_selecting_until(
+        &self,
+        build_app: impl Fn() -> App,
+        steps: impl Iterator<Item = ()>,
         mut select: impl FnMut(&mut World, &mut Rng) -> Result<Action, String>,
     ) -> Result<Verdict, String> {
         let mut trial = self.trial(build_app(), None);
@@ -447,7 +458,7 @@ impl CheckedExplorer<'_> {
             ));
         }
         let mut rng = Rng::new(self.seed);
-        for _ in 0..self.steps {
+        for () in steps {
             trace.push(select(trial.app.world_mut(), &mut rng)?);
             if let Some(failure) = self.execute(&mut trial, &trace)? {
                 return Ok(Verdict::Violated(

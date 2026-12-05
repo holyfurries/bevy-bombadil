@@ -79,7 +79,33 @@ Each seed sets one inclusion probability from 30% up to (but not including) 80%.
 
 Use `checked.campaign_swarm(runs, directory, build_app, generate)` to explore multiple profiles. Shrinking and replay use the concrete trace, never the profile or generator.
 
-## Run a campaign
+## Fuzz for a time budget
+
+`checked.fuzz` is the in-process counterpart of upstream's single-worker `fuzz` mode. It repeatedly builds a fresh app, draws a run seed from the session seed, and requests actions until the run deadline. Each offer names an action family and assigns a weight. All eligible families participate unless you set `swarm: true`.
+
+```rust
+use bevy_bombadil::FuzzOptions;
+use std::time::Duration;
+
+let options = FuzzOptions {
+    time_limit_fuzz: Duration::from_secs(60),
+    ..Default::default()
+};
+let report = checked.fuzz(options, "failures", build_app, |world, actions| {
+    let mut positions = Vec::new();
+    button_centers(world, &mut positions)?;
+    actions.offer("click", 4, positions.into_iter().map(|position| Action::PointerClick { position }));
+    actions.offer("wait", 1, [Action::Tick]);
+    Ok(())
+})?;
+assert_eq!(report.violations, 0);
+```
+
+The defaults are five minutes total, thirty seconds per run, and swarm off. `with_steps` applies to step-based exploration, not timed fuzzing. Deadlines are checked between actions, so they cannot interrupt a stuck Bevy update. Wall time can change how many actions fit in a run. Replay the saved `seed-*.ron` file rather than relying on the seed alone. Use a fresh output directory for a new session: existing traces are never overwritten.
+
+For parallel headless runs, call `fuzz_parallel(seed, parallelism, options, directory, configure, build_app, generate)` with a nonzero worker count. `configure` receives a seeded `Explorer` and returns it with its `Vec<ResponseWithin>`. Each worker constructs its own apps and properties, runs its own time budget, and writes traces under `worker-N/`. Use the single-worker method if your app requires the process main thread.
+
+## Run a fixed-seed campaign
 
 `explorer.checking(&properties).campaign(32, directory, build_app, generate)` tries 32 consecutive seeds starting at the explorer’s seed. Pass `&[]` if you only need the registered invariants. Each failing seed writes its shortened trace to `seed-<seed>.ron`. Choose a fresh directory for each CI run: traces are never overwritten.
 
