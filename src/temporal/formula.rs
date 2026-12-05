@@ -1,5 +1,5 @@
-use super::{Monitor, PendingResponse, Rule, TemporalProperty};
-use bevy::prelude::{Time, Virtual, World};
+use super::{Monitor, PendingResponse, Rule, TemporalProperty, virtual_now};
+use bevy::prelude::World;
 use std::{rc::Rc, time::Duration};
 
 /// A temporal formula over completed Bevy updates. Predicates should be pure.
@@ -123,13 +123,6 @@ impl Formula {
             Node::Binary(_, a, b) => Some(a.horizon()?.max(b.horizon()?)),
         }
     }
-}
-
-fn virtual_now(world: &World) -> Result<Duration, String> {
-    world
-        .get_resource::<Time<Virtual>>()
-        .map(Time::elapsed)
-        .ok_or_else(|| "time-bounded formula requires Bevy Time<Virtual>".into())
 }
 
 // Residuals own their shared formula nodes, including any captured values.

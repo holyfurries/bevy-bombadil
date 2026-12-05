@@ -211,6 +211,12 @@ let property = Formula::eventually(success)
 
 This reads Bevy’s `Time<Virtual>` after each app update. Pausing the clock suspends the deadline, not predicate sampling. A witness exactly at the deadline passes. A witness first seen after it is too late. A trace that ends earlier is pending. `within` bounds how long a formula can remain undecided: it does not retry an already false `now(predicate)`. A timed property requires `Time<Virtual>` (normally installed by `TimePlugin`). For reproducible headless replays, use `TimeUpdateStrategy::ManualDuration` to advance time deterministically. Fuzz and shrink time budgets still use wall time.
 
+### Limit occurrences in a rolling window
+
+`TemporalProperty::count_within("retry rate", Duration::from_secs(5), 3, |w| w.resource::<Retries>().attempts_this_update)` allows at most three retries in **any** five seconds of Bevy virtual time. Return a `u32` count of new attempts, including multiple attempts on the same update. Do not return a cumulative total or a flag that stays set between attempts.
+
+The window is `(now − 5s, now]`: an attempt exactly five seconds old no longer counts. Startup counts, and paused updates can add attempts but do not age old ones out. The first update over the limit violates the property. A passing prefix has no pending obligation. Replay starts with an empty window.
+
 ### Bind a value when a rule triggers
 
 Use `TemporalProperty::capture` when a later observation must match an earlier value, not whatever the app contains now. This spec checks the name at submission even if the user edits the draft before the confirmation arrives:

@@ -1,10 +1,19 @@
 mod formula;
-use bevy::prelude::World;
+mod window;
+use bevy::prelude::{Time, Virtual, World};
 pub use formula::Formula;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Display,
+    time::Duration,
 };
+
+fn virtual_now(world: &World) -> Result<Duration, String> {
+    world
+        .get_resource::<Time<Virtual>>()
+        .map(Time::elapsed)
+        .ok_or_else(|| "time-bounded formula requires Bevy Time<Virtual>".into())
+}
 
 /// A named temporal property. Monitor state belongs to one trial, not the spec.
 pub struct TemporalProperty {
