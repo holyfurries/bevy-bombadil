@@ -57,6 +57,8 @@
 
 pub mod evidence;
 pub mod explorer;
+mod extractor;
+pub use extractor::Extractor;
 pub mod inspect;
 pub use inspect::{Inspection, Observation};
 pub mod invariants;
@@ -69,6 +71,7 @@ pub use explorer::{
     Action, ActionGroups, CheckedExplorer, Counterexample, CustomAction, Explorer, FuzzActions,
     FuzzOptions, FuzzReport, Phase, ReplayChecks, ReplayCounts, ShrinkDecision, ShrinkOutcome,
     SwarmGroups, Verdict, button_centers, fuzz_parallel, shrink_parallel,
+    shrink_parallel_for_property,
 };
 
 #[cfg(test)]

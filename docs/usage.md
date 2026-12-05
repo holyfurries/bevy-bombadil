@@ -217,6 +217,25 @@ This reads Bevy’s `Time<Virtual>` after each app update. Pausing the clock sus
 
 The window is `(now − 5s, now]`: an attempt exactly five seconds old no longer counts. Startup counts, and paused updates can add attempts but do not age old ones out. The first update over the limit violates the property. A passing prefix has no pending obligation. Replay starts with an empty window.
 
+### Share an extractor and capture values inside a formula
+
+Register an extractor when multiple checks or observations need the same projection. It samples the trial’s `World` once after each completed update, including startup, **before** inspection or property checks. Its handle reads the stored value without recomputing it. Register derived extractors with `map` on the same explorer; sampling follows registration order.
+
+```rust
+let mut explorer = Explorer::new(42);
+let value = explorer.extract(|w| w.resource::<Counter>().0);
+let label = value.map(&mut explorer, |n| format!("counter={n}"));
+let observations = [Observation::new("counter", move |w| label.current(w).clone())];
+let change = |delta: i32| Formula::capture(
+    move |w| *value.current(w),
+    move |before: i32| Formula::now(move |w| before.checked_add(delta) == Some(*value.current(w))).next(),
+);
+let properties = [change(0).or(change(1)).or(change(-1)).always("unit transitions")];
+let checked = explorer.checking(&properties);
+```
+
+`Formula::capture` binds when that **operand** starts, even inside `next` or an eventual search. It evaluates the formula returned by the builder on that same update. Here `next` compares the following count with the captured count. A jump from 4 to 7 violates the property. Ending at 4 leaves the next transition pending. Samples are not global and are not serialized: each fresh app computes its own. Read handles only after sampling in a world driven by their registering explorer.
+
 ### Compare against the trial’s initial state
 
 `TemporalProperty::always_from_start` calls its builder exactly once per trial, after the first completed app update. The resulting formula is checked starting on that update and every subsequent update:
@@ -266,6 +285,12 @@ To inspect confirmation decisions, configure `with_shrink_observer(|d| { /* reco
 For a budget, call `checked.shrink_with_time_limit(build_app, input, output, Duration::from_secs(60))`. A timeout before calibration completes is an error. After calibration, `ShrinkOutcome::TimeLimit` returns the best confirmed trace already on disk. `Shortened` and `Unchanged` mean the search finished. The deadline is cooperative: BB checks between actions and after replay, but cannot interrupt a running Bevy system or filesystem operation.
 
 For expensive headless replays, use `shrink_parallel(parallelism, time_limit, input, output, configure, build_app)`. Supply a nonzero worker count and an optional total `Duration`. The `configure` factory returns `(Explorer, Vec<TemporalProperty>)` with the same properties, replay checks, and custom action handlers on every call. Each worker builds its own apps. Only the coordinator publishes confirmed improvements, and a slower worker cannot replace a shorter checkpoint with a longer one. Equally short traces may differ depending on worker completion order. Use `checked.shrink` for serial or main-thread-only apps.
+
+### Shrink a different named property
+
+Use `let selected = checked.for_property("unit transitions")?;` and call `selected.shrink(build_app, input, output)` (or `shrink_with_time_limit`). Only the selected invariant or temporal property runs, so a different check cannot mask it. The first observed target hit establishes its diagnostic, phase, and failing prefix for confirmation. The saved output identifies the target itself. Use `selected.reproduce` when checking it later. Missing and duplicate property names are errors. For parallel workers use `shrink_parallel_for_property(parallelism, time_limit, input, output, name, configure, build_app)`.
+
+Selection can expose a second violation on the same recorded update, but cannot recover inputs beyond where discovery stopped. If the property never fails on the supplied trace, no checkpoint is published. To explore further, use the selected checker for discovery.
 
 ## Keep the original discovery timeline for offline inspection
 

@@ -24,58 +24,107 @@ pub fn shrink_parallel(
     configure: impl Fn() -> (Explorer, Vec<TemporalProperty>) + Sync,
     build_app: impl Fn() -> App + Sync,
 ) -> Result<ShrinkOutcome, String> {
+    shrink_parallel_selected(
+        parallelism,
+        time_limit,
+        input.as_ref(),
+        output.as_ref(),
+        None,
+        configure,
+        build_app,
+    )
+}
+
+/// Parallel shrinking restricted to a unique property present in every worker's spec.
+pub fn shrink_parallel_for_property(
+    parallelism: NonZeroUsize,
+    time_limit: Option<Duration>,
+    input: impl AsRef<Path>,
+    output: impl AsRef<Path>,
+    name: &str,
+    configure: impl Fn() -> (Explorer, Vec<TemporalProperty>) + Sync,
+    build_app: impl Fn() -> App + Sync,
+) -> Result<ShrinkOutcome, String> {
+    shrink_parallel_selected(
+        parallelism,
+        time_limit,
+        input.as_ref(),
+        output.as_ref(),
+        Some(name),
+        configure,
+        build_app,
+    )
+}
+
+fn shrink_parallel_selected(
+    parallelism: NonZeroUsize,
+    time_limit: Option<Duration>,
+    input: &Path,
+    output: &Path,
+    target: Option<&str>,
+    configure: impl Fn() -> (Explorer, Vec<TemporalProperty>) + Sync,
+    build_app: impl Fn() -> App + Sync,
+) -> Result<ShrinkOutcome, String> {
     let start = Instant::now();
     let expired = || time_limit.is_some_and(|limit| start.elapsed() >= limit);
     let (explorer, properties) = configure();
     let checked = explorer.checking(&properties);
-    let output = output.as_ref();
-    checked.shrink_using(
-        &build_app,
-        input.as_ref(),
-        output,
-        &expired,
-        |best, policy| {
-            let snapshot = best.clone();
-            let jobs = Mutex::new(deletion_ranges(snapshot.trace.len()));
-            let improved = AtomicBool::new(false);
-            thread::scope(|scope| -> Result<(), String> {
-                let (send, receive) = mpsc::sync_channel(0);
-                let (jobs, improved, snapshot, configure, build, expired) = (
-                    &jobs, &improved, &snapshot, &configure, &build_app, &expired,
-                );
-                for _ in 0..parallelism.get().min(snapshot.trace.len()) {
-                    let send = send.clone();
-                    thread::Builder::new()
-                        .spawn_scoped(scope, move || {
-                            let (explorer, properties) = configure();
-                            let run = explorer.checking(&properties);
-                            while !expired() && !improved.load(Ordering::Relaxed) {
-                                let Some(range) =
-                                    jobs.lock().expect("deletion iterator poisoned").next()
-                                else {
-                                    break;
-                                };
-                                if let Some(candidate) =
-                                    run.confirm_deletion(build, snapshot, range, policy, expired)
-                                    && send.send(candidate).is_err()
-                                {
-                                    break;
+    let checked = match target {
+        Some(name) => checked.for_property(name)?,
+        None => checked,
+    };
+    checked.shrink_using(&build_app, input, output, &expired, |best, policy| {
+        let snapshot = best.clone();
+        let jobs = Mutex::new(deletion_ranges(snapshot.trace.len()));
+        let improved = AtomicBool::new(false);
+        thread::scope(|scope| -> Result<(), String> {
+            let (send, receive) = mpsc::sync_channel(0);
+            let (jobs, improved, snapshot, configure, build, expired) = (
+                &jobs, &improved, &snapshot, &configure, &build_app, &expired,
+            );
+            for _ in 0..parallelism.get().min(snapshot.trace.len()) {
+                let send = send.clone();
+                thread::Builder::new()
+                    .spawn_scoped(scope, move || {
+                        let (explorer, properties) = configure();
+                        let run = explorer.checking(&properties);
+                        let run = match target {
+                            Some(name) => match run.for_property(name) {
+                                Ok(selected) => selected,
+                                Err(e) => {
+                                    let _ = send.send(Err(e));
+                                    return;
                                 }
+                            },
+                            None => run,
+                        };
+                        while !expired() && !improved.load(Ordering::Relaxed) {
+                            let Some(range) =
+                                jobs.lock().expect("deletion iterator poisoned").next()
+                            else {
+                                break;
+                            };
+                            if let Some(candidate) =
+                                run.confirm_deletion(build, snapshot, range, policy, expired)
+                                && send.send(Ok(candidate)).is_err()
+                            {
+                                break;
                             }
-                        })
-                        .map_err(|e| format!("spawn shrink worker: {e}"))?;
+                        }
+                    })
+                    .map_err(|e| format!("spawn shrink worker: {e}"))?;
+            }
+            drop(send);
+            for candidate in receive {
+                let candidate = candidate?;
+                if !expired() && promote(best, candidate, output)? {
+                    improved.store(true, Ordering::Relaxed);
                 }
-                drop(send);
-                for candidate in receive {
-                    if !expired() && promote(best, candidate, output)? {
-                        improved.store(true, Ordering::Relaxed);
-                    }
-                }
-                Ok(())
-            })?;
-            Ok(improved.into_inner())
-        },
-    )
+            }
+            Ok(())
+        })?;
+        Ok(improved.into_inner())
+    })
 }
 
 #[cfg(test)]

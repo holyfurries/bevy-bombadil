@@ -11,7 +11,7 @@ mod input;
 mod parallel_shrink;
 pub use campaign::{CampaignReport, SavedViolation};
 use input::Input;
-pub use parallel_shrink::shrink_parallel;
+pub use parallel_shrink::{shrink_parallel, shrink_parallel_for_property};
 
 use crate::temporal::{Monitor, PendingResponse, TemporalProperty};
 use bevy::{
@@ -163,6 +163,7 @@ pub struct Explorer {
     steps: usize,
     invariants: Vec<(String, InvariantFn)>,
     handlers: custom::Handlers,
+    pub(crate) samplers: Vec<crate::extractor::Sampler>,
     failure_observations: Option<Vec<crate::Observation<'static>>>,
     shrink_observer: Option<Box<dyn Fn(ShrinkDecision)>>,
     replay_checks: u8,
@@ -175,6 +176,7 @@ impl Explorer {
             steps: 25,
             invariants: Vec::new(),
             handlers: custom::Handlers::new(),
+            samplers: Vec::new(),
             failure_observations: None,
             shrink_observer: None,
             replay_checks: 0,
@@ -226,6 +228,8 @@ impl Explorer {
             steps: self.steps,
             invariants: &self.invariants,
             handlers: &self.handlers,
+            samplers: &self.samplers,
+            target_property: None,
             failure_observations: self.failure_observations.as_deref(),
             artifact_directory: None,
             replay_checks: self.replay_checks,
@@ -328,6 +332,8 @@ pub struct CheckedExplorer<'a> {
     steps: usize,
     invariants: &'a [(String, InvariantFn)],
     handlers: &'a custom::Handlers,
+    samplers: &'a [crate::extractor::Sampler],
+    target_property: Option<&'a str>,
     failure_observations: Option<&'a [crate::Observation<'a>]>,
     artifact_directory: Option<&'a std::path::Path>,
     shrink_observer: Option<&'a dyn Fn(ShrinkDecision)>,
@@ -338,10 +344,35 @@ pub struct CheckedExplorer<'a> {
 struct Trial<'a> {
     recorder: Option<crate::inspect::Recorder<'a>>,
     app: App,
-    monitors: Vec<Box<dyn Monitor + 'a>>,
+    monitors: Vec<(&'a str, Box<dyn Monitor + 'a>)>,
 }
 
 impl CheckedExplorer<'_> {
+    /// Evaluate only this registered property, including during shrinking and replay.
+    /// Reject unknown or ambiguous names rather than silently running no checks.
+    pub fn for_property(&self, name: &str) -> Result<Self, String> {
+        let mut names = self
+            .invariants
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .chain(self.properties.iter().map(|p| p.name.as_str()))
+            .filter(|n| *n == name);
+        let target = names
+            .next()
+            .ok_or_else(|| format!("unknown property {name:?}"))?;
+        if names.next().is_some() {
+            return Err(format!("ambiguous property {name:?}"));
+        }
+        Ok(CheckedExplorer {
+            target_property: Some(target),
+            ..*self
+        })
+    }
+
+    fn selected(&self, name: &str) -> bool {
+        self.target_property.is_none_or(|target| target == name)
+    }
+
     fn artifact_run<'a>(
         &'a self,
         seed: u64,
@@ -361,15 +392,16 @@ impl CheckedExplorer<'_> {
             monitors: self
                 .properties
                 .iter()
-                .map(TemporalProperty::monitor)
+                .filter(|property| self.selected(&property.name))
+                .map(|property| (property.name.as_str(), property.monitor()))
                 .collect(),
         }
     }
 
     fn finish(&self, trial: &Trial) -> Verdict {
         let mut pending = Vec::new();
-        for (property, monitor) in self.properties.iter().zip(&trial.monitors) {
-            monitor.pending(&property.name, &mut pending);
+        for (name, monitor) in &trial.monitors {
+            monitor.pending(name, &mut pending);
         }
         if pending.is_empty() {
             Verdict::Passed
@@ -625,10 +657,16 @@ impl CheckedExplorer<'_> {
         trace: &[Action],
     ) -> Result<(), Counterexample> {
         trial.app.update();
+        for sample in self.samplers {
+            sample(trial.app.world_mut());
+        }
         if let Some(recorder) = &mut trial.recorder {
             recorder.sample(trial.app.world_mut(), phase, trace);
         }
         for (name, check) in self.invariants {
+            if !self.selected(name) {
+                continue;
+            }
             if let Err(message) = check(trial.app.world_mut()) {
                 return Err(Counterexample {
                     seed: self.seed,
@@ -640,12 +678,12 @@ impl CheckedExplorer<'_> {
                 });
             }
         }
-        for (property, monitor) in self.properties.iter().zip(&mut trial.monitors) {
+        for (name, monitor) in &mut trial.monitors {
             if let Err(message) = monitor.observe(trial.app.world()) {
                 return Err(Counterexample {
                     seed: self.seed,
                     phase,
-                    invariant: property.name.clone(),
+                    invariant: (*name).to_owned(),
                     replay_checks: None,
                     message,
                     trace: trace.to_vec(),

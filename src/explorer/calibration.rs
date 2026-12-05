@@ -251,12 +251,22 @@ impl CheckedExplorer<'_> {
         };
         let mut matched = ReplayCounts::default();
         let mut last_miss = None;
+        let mut select_baseline = run.target_property.is_some();
         for _ in 0..runs {
             let result = run
                 .replay_until(build_app, &best.trace, None, expired)
                 .transpose()
                 .ok_or("shrinking timed out before calibration finished")?
-                .map(|v| Reproduction::from_verdict(v, &best));
+                .map(|verdict| match verdict {
+                    // When targeting a different property, establish its diagnostic,
+                    // phase and failing prefix from the first actual target hit.
+                    super::Verdict::Violated(actual) if select_baseline => {
+                        select_baseline = false;
+                        best = actual;
+                        Reproduction::Reproduced
+                    }
+                    other => Reproduction::from_verdict(other, &best),
+                });
             matched.record(&result);
             let miss = match result {
                 Ok(Reproduction::Reproduced) => continue,

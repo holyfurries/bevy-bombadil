@@ -8,6 +8,7 @@ pub struct Formula(Rc<Node>);
 
 enum Node {
     Now(Box<dyn Fn(&World) -> bool>),
+    Bind(Box<dyn Fn(&World) -> Formula>),
     Eventually(Formula),
     Next(Formula),
     Not(Formula),
@@ -36,6 +37,16 @@ impl std::ops::Not for Formula {
 impl Formula {
     pub fn now(predicate: impl Fn(&World) -> bool + 'static) -> Self {
         Self(Rc::new(Node::Now(Box::new(predicate))))
+    }
+    /// Bind an owned value when this operand starts (not when the spec is built).
+    /// Its resulting formula begins on that same update and can outlive it.
+    pub fn capture<T: 'static>(
+        read: impl Fn(&World) -> T + 'static,
+        check: impl Fn(T) -> Self + 'static,
+    ) -> Self {
+        Self(Rc::new(Node::Bind(Box::new(move |world| {
+            check(read(world))
+        }))))
     }
     /// True if the predicate holds now or on any later update. An unfinished
     /// search is pending, not a violation, even at the end of a fuzz run.
@@ -97,6 +108,7 @@ impl Formula {
     fn evaluate(&self, world: &World) -> Result<Evaluation, String> {
         Ok(match self.0.as_ref() {
             Node::Now(predicate) => Evaluation::Known(predicate(world)),
+            Node::Bind(bind) => bind(world).evaluate(world)?,
             Node::Eventually(body) => {
                 Evaluation::search(body, std::iter::once_with(|| body.evaluate(world)))?
             }
@@ -117,7 +129,7 @@ impl Formula {
     fn horizon(&self) -> Option<u32> {
         match self.0.as_ref() {
             Node::Now(_) => Some(0),
-            Node::Eventually(_) => None,
+            Node::Eventually(_) | Node::Bind(_) => None,
             Node::Next(f) => f.horizon()?.checked_add(1),
             Node::Within(_, f) | Node::Not(f) => f.horizon(),
             Node::Binary(_, a, b) => Some(a.horizon()?.max(b.horizon()?)),
