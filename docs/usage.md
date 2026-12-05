@@ -217,6 +217,19 @@ This reads Bevy’s `Time<Virtual>` after each app update. Pausing the clock sus
 
 The window is `(now − 5s, now]`: an attempt exactly five seconds old no longer counts. Startup counts, and paused updates can add attempts but do not age old ones out. The first update over the limit violates the property. A passing prefix has no pending obligation. Replay starts with an empty window.
 
+### Compare against the trial’s initial state
+
+`TemporalProperty::always_from_start` calls its builder exactly once per trial, after the first completed app update. The resulting formula is checked starting on that update and every subsequent update:
+
+```rust
+let property = TemporalProperty::always_from_start("notification count stays constant", |w| {
+    let initial = w.resource::<Notifications>().count;
+    Formula::now(move |w| w.resource::<Notifications>().count == initial)
+});
+```
+
+A matching prefix passes without claiming the count will stay constant forever. A one-update mismatch fails immediately, even if the count would recover on the next update. If the bound formula starts an unresolved temporal check instead, the prefix is pending. Each fresh app binds its own baseline, including during replay and shrinking.
+
 ### Bind a value when a rule triggers
 
 Use `TemporalProperty::capture` when a later observation must match an earlier value, not whatever the app contains now. This spec checks the name at submission even if the user edits the draft before the confirmation arrives:

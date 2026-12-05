@@ -318,6 +318,73 @@ fn negated_future_stays_pending_until_its_witness() {
 }
 
 #[test]
+fn startup_baseline_belongs_to_each_trial_and_catches_a_transient_change() {
+    use bevy_bombadil::TemporalProperty;
+    use std::cell::Cell;
+    let bindings = std::rc::Rc::new(Cell::new(0));
+    let seen = bindings.clone();
+    #[derive(Resource)]
+    struct Notifications(u32);
+    let build = |initial: u32, drift: bool| {
+        let mut app = App::new();
+        app.insert_resource(Notifications(0))
+            .init_resource::<Frame>()
+            .add_systems(Startup, move |mut n: ResMut<Notifications>| n.0 = initial)
+            .add_systems(
+                Update,
+                move |mut n: ResMut<Notifications>, mut frame: ResMut<Frame>| {
+                    frame.0 += 1;
+                    n.0 = initial + u32::from(drift && frame.0 == 3);
+                },
+            );
+        app
+    };
+    let stable =
+        TemporalProperty::always_from_start("notification count stays constant", move |world| {
+            seen.set(seen.get() + 1);
+            let initial = world.resource::<Notifications>().0;
+            Formula::now(move |w| w.resource::<Notifications>().0 == initial)
+        });
+    let properties = [stable];
+    let explorer = Explorer::new(17);
+    let checked = explorer.checking(&properties);
+    let ticks = vec![Action::Tick; 4];
+    for initial in [2, 7] {
+        assert!(matches!(
+            checked.replay(|| build(initial, false), &ticks).unwrap(),
+            Verdict::Passed
+        ));
+    }
+    let Verdict::Violated(failure) = checked.replay(|| build(7, true), &ticks).unwrap() else {
+        panic!("missed transient drift")
+    };
+    assert_eq!(failure.trace, ticks[..2]);
+    assert!(matches!(
+        checked.reproduce(|| build(7, true), &failure).unwrap(),
+        Reproduction::Reproduced
+    ));
+    assert_eq!(bindings.get(), 4);
+
+    let future = [TemporalProperty::always_from_start(
+        "exceeds baseline",
+        |world| {
+            let initial = world.resource::<Notifications>().0;
+            Formula::eventually(move |w| w.resource::<Notifications>().0 > initial)
+        },
+    )];
+    assert!(
+        matches!(explorer.checking(&future).replay(|| build(2, true), &[]).unwrap(), Verdict::Pending(p) if p.len() == 1)
+    );
+    assert!(matches!(
+        explorer
+            .checking(&future)
+            .replay(|| build(2, true), &ticks[..2])
+            .unwrap(),
+        Verdict::Passed
+    ));
+}
+
+#[test]
 fn boolean_composition_resolves_as_soon_as_the_result_is_known() {
     let explorer = Explorer::new(0);
     let start = |w: &World| w.resource::<Frame>().0 == 1;

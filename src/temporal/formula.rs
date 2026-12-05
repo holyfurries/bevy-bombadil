@@ -256,6 +256,19 @@ impl Evaluation {
 }
 
 impl TemporalProperty {
+    /// After the startup update of each fresh trial, construct a formula from
+    /// that world's initial state. Start the bound formula on every update,
+    /// including startup. Only unresolved inner checks are reported as pending.
+    pub fn always_from_start(
+        name: impl Into<String>,
+        bind: impl Fn(&World) -> Formula + 'static,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            rule: Box::new(StartupRule(bind)),
+        }
+    }
+
     /// Bind each owned snapshot returned by capture into a new formula. None
     /// starts no obligation. Earlier checks continue against their own snapshots.
     pub fn capture<T: 'static>(
@@ -273,31 +286,48 @@ impl TemporalProperty {
     }
 }
 
+struct StartupRule<F>(F);
+impl<F: Fn(&World) -> Formula> Rule for StartupRule<F> {
+    fn start(&self) -> Box<dyn Monitor + '_> {
+        let mut bound: Option<Formula> = None;
+        Box::new(FormulaMonitor::new(
+            move |world: &World| Some(bound.get_or_insert_with(|| (self.0)(world)).clone()),
+            true,
+        ))
+    }
+}
+
 struct FormulaRule<F> {
     start_check: F,
     coalesce: bool,
 }
 impl<F: Fn(&World) -> Option<Formula>> Rule for FormulaRule<F> {
     fn start(&self) -> Box<dyn Monitor + '_> {
-        Box::new(FormulaMonitor {
-            spec: self,
-            pending: Vec::new(),
-            previous: Vec::new(),
-        })
+        Box::new(FormulaMonitor::new(&self.start_check, self.coalesce))
     }
 }
-struct FormulaMonitor<'a, F> {
-    spec: &'a FormulaRule<F>,
+struct FormulaMonitor<F> {
+    start_check: F,
+    coalesce: bool,
     pending: Vec<Evaluation>,
     previous: Vec<Evaluation>,
 }
-impl<F: Fn(&World) -> Option<Formula>> Monitor for FormulaMonitor<'_, F> {
+impl<F> FormulaMonitor<F> {
+    fn new(start_check: F, coalesce: bool) -> Self {
+        Self {
+            start_check,
+            coalesce,
+            pending: Vec::new(),
+            previous: Vec::new(),
+        }
+    }
+}
+impl<F: FnMut(&World) -> Option<Formula>> Monitor for FormulaMonitor<F> {
     fn observe(&mut self, world: &World) -> Result<(), String> {
         std::mem::swap(&mut self.previous, &mut self.pending);
         let existing = self.previous.drain(..).map(|old| old.advance(world));
         let fresh =
-            std::iter::once_with(|| (self.spec.start_check)(world).map(|f| f.evaluate(world)))
-                .flatten();
+            std::iter::once_with(|| (self.start_check)(world).map(|f| f.evaluate(world))).flatten();
         for result in existing.chain(fresh) {
             match result? {
                 Evaluation::Known(false) => return Err("temporal formula is false".into()),
@@ -305,7 +335,7 @@ impl<F: Fn(&World) -> Option<Formula>> Monitor for FormulaMonitor<'_, F> {
                 // Identical residual checks need the same future witness. Coalesce even
                 // when older, previously distinct branches have just converged.
                 obligation
-                    if !self.spec.coalesce
+                    if !self.coalesce
                         || !self.pending.iter().any(|p| p.same_future(&obligation)) =>
                 {
                     self.pending.push(obligation)
