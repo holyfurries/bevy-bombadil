@@ -105,7 +105,7 @@ By default fuzzing continues after a violation. Set `exit_on_violation: true` to
 
 The defaults are five minutes total, thirty seconds per run, and swarm off. `with_steps` applies to step-based exploration, not timed fuzzing. Deadlines are checked between actions, so they cannot interrupt a stuck Bevy update. Wall time can change how many actions fit in a run. Replay the saved `seed-*.ron` file rather than relying on the seed alone. Use a fresh output directory for a new session: existing traces are never overwritten.
 
-For parallel headless runs, call `fuzz_parallel(seed, parallelism, options, directory, configure, build_app, generate)` with a nonzero worker count. `configure` receives a seeded `Explorer` and returns it with its `Vec<ResponseWithin>`. Each worker constructs its own apps and properties, runs its own time budget, and writes traces under `worker-N/`. Use the single-worker method if your app requires the process main thread.
+For parallel headless runs, call `fuzz_parallel(seed, parallelism, options, directory, configure, build_app, generate)` with a nonzero worker count. `configure` receives a seeded `Explorer` and returns it with its `Vec<TemporalProperty>`. Each worker constructs its own apps and properties, runs its own time budget, and writes traces under `worker-N/`. Use the single-worker method if your app requires the process main thread.
 
 ## Run a fixed-seed campaign
 
@@ -128,6 +128,24 @@ let property = ResponseWithin::keyed(
 Here `submitted` and `acknowledged` are `Option<char>` fields on the `Requests` resource. The trigger can also return several IDs in one update. Each newly present ID starts a deadline. Disappearing from the trigger set does not cancel the request, and repeating an outstanding ID does not extend its deadline. A response on the deadline counts. Use distinct IDs with distinct display strings so a timeout identifies the request in the saved diagnostic.
 
 The [two-request test](../tests/correlated_responses.rs) submits A and B, acknowledges B first, and inspects the saved trace when A times out.
+
+### Check the next update
+
+Use `Formula::now(predicate).next()` when a condition must hold on **exactly the following update**. A bounded response with a one-update deadline is different: it can already be satisfied on the triggering update.
+
+```rust
+use bevy_bombadil::Formula;
+
+let ready = Formula::now(|w| w.resource::<Connection>().ready);
+let offline = Formula::now(|w| w.resource::<Connection>().offline);
+let property = ready.or(offline).next().always_when("connect resolves", |w| {
+    w.resource::<Connection>().requested_this_update
+});
+let properties = [property];
+let checked = explorer.checking(&properties);
+```
+
+`always_when` starts an independent check on **each** update where its guard is true, including startup. Earlier checks still run if the guard becomes false. Use `always(name)` without a guard. Compose formulas with `and`, `or`, and nested `next`. A known false conjunct or true disjunct decides the result immediately. Otherwise, if the trace ends too soon, `Verdict::Pending` reports each outstanding check and how many more updates it can need. These finite-horizon formulas can be registered alongside `ResponseWithin` rules.
 
 ## Check for flaky failures
 

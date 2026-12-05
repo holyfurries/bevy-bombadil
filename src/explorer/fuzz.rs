@@ -43,7 +43,7 @@ pub fn fuzz_parallel(
     parallelism: std::num::NonZeroUsize,
     options: FuzzOptions,
     directory: impl AsRef<Path>,
-    configure: impl Fn(super::Explorer) -> (super::Explorer, Vec<crate::ResponseWithin>) + Sync,
+    configure: impl Fn(super::Explorer) -> (super::Explorer, Vec<crate::TemporalProperty>) + Sync,
     build_app: impl Fn() -> App + Sync,
     generate: impl Fn(&mut World, &mut FuzzActions) -> Result<(), String> + Sync,
 ) -> Result<FuzzReport, String> {

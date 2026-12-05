@@ -9,7 +9,7 @@ mod input;
 pub use campaign::{CampaignReport, SavedViolation};
 use input::Input;
 
-use crate::temporal::{Monitor, PendingResponse, ResponseWithin};
+use crate::temporal::{Monitor, PendingResponse, TemporalProperty};
 use bevy::{
     camera::RenderTarget,
     picking::pointer::{PointerId, PointerInput},
@@ -187,7 +187,7 @@ impl Explorer {
     }
 
     /// Add bounded response properties without changing the snapshot-only API.
-    pub fn checking<'a>(&'a self, properties: &'a [ResponseWithin]) -> CheckedExplorer<'a> {
+    pub fn checking<'a>(&'a self, properties: &'a [TemporalProperty]) -> CheckedExplorer<'a> {
         CheckedExplorer {
             seed: self.seed,
             steps: self.steps,
@@ -291,7 +291,7 @@ pub struct CheckedExplorer<'a> {
     steps: usize,
     invariants: &'a [(String, InvariantFn)],
     replay_checks: u8,
-    properties: &'a [ResponseWithin],
+    properties: &'a [TemporalProperty],
 }
 
 struct Trial<'a> {
@@ -308,7 +308,7 @@ impl CheckedExplorer<'_> {
             monitors: self
                 .properties
                 .iter()
-                .map(ResponseWithin::monitor)
+                .map(TemporalProperty::monitor)
                 .collect(),
         }
     }

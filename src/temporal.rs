@@ -1,16 +1,21 @@
+mod formula;
 use bevy::prelude::World;
+pub use formula::Formula;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Display,
 };
 
-/// A bounded response property. Monitor state belongs to one trial, not the spec.
-pub struct ResponseWithin {
+/// A named temporal property. Monitor state belongs to one trial, not the spec.
+pub struct TemporalProperty {
     pub(crate) name: String,
     rule: Box<dyn Rule>,
 }
 
-impl ResponseWithin {
+/// A bounded-response specification constructed with `new` or `keyed`.
+pub type ResponseWithin = TemporalProperty;
+
+impl TemporalProperty {
     /// After a false-to-true trigger (including true at startup), expect a response
     /// on that update or one of the next `updates` updates. Overlapping requests
     /// share the earliest deadline and one response satisfies them all.

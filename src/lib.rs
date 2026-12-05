@@ -61,7 +61,7 @@ pub use inspect::{Inspection, Observation};
 pub mod invariants;
 pub mod temporal;
 pub mod trace;
-pub use temporal::{PendingResponse, ResponseWithin};
+pub use temporal::{Formula, PendingResponse, ResponseWithin, TemporalProperty};
 pub use trace::Reproduction;
 
 pub use explorer::{
