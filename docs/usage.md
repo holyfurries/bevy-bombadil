@@ -184,7 +184,9 @@ Set `Explorer::new(seed).with_replay_checks(3)` to replay each discovered failur
 
 Use `checked.shrink(build_app, "failure.ron", "short.ron")?` to minimize an existing trace without running discovery. Register the same properties as for reproduction. The original must first fail at the recorded step with the same property, diagnostic, and phase. A changed failure returns `ShrinkOutcome::DifferentViolation`; a passing or pending replay returns `NoViolation`. An input that can no longer execute is an error.
 
-Only `Shortened` writes the output. Every shorter trace must reproduce on a fresh app after the search. Set `with_replay_checks(n)` for additional confidence. `Unchanged` includes the replay counts when no shorter candidate was confirmed. Neither the original nor an existing output is overwritten. The output directory must exist.
+Once calibration succeeds, the shrinker publishes the verified baseline, even if no reduction is possible. Each shorter candidate must reproduce on a fresh app before atomically replacing that checkpoint. Set `with_replay_checks(n)` to require all `n` calibration and confirmation runs to match. Use a new output path in an existing directory: the shrinker never overwrites a pre-existing artifact or the input.
+
+For a budget, call `checked.shrink_with_time_limit(build_app, input, output, Duration::from_secs(60))`. A timeout before calibration completes is an error. After calibration, `ShrinkOutcome::TimeLimit` returns the best confirmed trace already on disk. `Shortened` and `Unchanged` mean the search finished. The deadline is cooperative: BB checks between actions and after replay, but cannot interrupt a running Bevy system or filesystem operation.
 
 ## Keep the original discovery timeline for offline inspection
 

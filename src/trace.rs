@@ -29,6 +29,11 @@ impl Counterexample {
     /// directory must exist. Both reading and writing support files up to 8 MiB.
     pub fn save(&self, path: impl AsRef<Path>) -> io::Result<()> {
         let path = path.as_ref();
+        self.stage(path)?.persist_noclobber(path)?;
+        Ok(())
+    }
+
+    pub(crate) fn stage(&self, path: &Path) -> io::Result<NamedTempFile> {
         let data =
             ron::ser::to_string_pretty(&TraceFile::V1(self), ron::ser::PrettyConfig::default())
                 .map_err(io::Error::other)?;
@@ -44,8 +49,7 @@ impl Counterexample {
             .unwrap_or(Path::new("."));
         let mut file = NamedTempFile::new_in(directory)?;
         file.write_all(data.as_bytes())?;
-        file.persist_noclobber(path)?;
-        Ok(())
+        Ok(file)
     }
 
     /// Load a V1 failure. Unknown versions and malformed or oversized files are rejected.

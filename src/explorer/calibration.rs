@@ -45,15 +45,20 @@ impl fmt::Display for ReplayChecks {
     }
 }
 
-/// Result of minimizing a saved counterexample. Only `Shortened` creates an output file.
+/// Standalone shrink result. After calibration, the output holds the best confirmed trace.
 #[derive(Debug)]
 pub enum ShrinkOutcome {
     Shortened {
         original_steps: usize,
         failure: Counterexample,
     },
-    /// No shorter candidate passed confirmation (or the original was unstable).
+    /// The search finished without a confirmed reduction. The output holds the baseline.
     Unchanged(Counterexample),
+    /// The deadline ended the search. The output already contains this trace.
+    TimeLimit {
+        original_steps: usize,
+        failure: Counterexample,
+    },
     DifferentViolation(Counterexample),
     NoViolation {
         pending: Vec<crate::PendingResponse>,
@@ -62,49 +67,123 @@ pub enum ShrinkOutcome {
 
 impl CheckedExplorer<'_> {
     /// Replay a V1 artifact against this app and its properties, then try deleting
-    /// actions. Never overwrite either path. The output parent must already exist.
+    /// actions. Publish the baseline to a new output path and replace it only with
+    /// confirmed improvements. The output parent must already exist.
     pub fn shrink(
         &self,
         build_app: impl Fn() -> App,
         input: impl AsRef<Path>,
         output: impl AsRef<Path>,
     ) -> Result<ShrinkOutcome, String> {
-        let input = input.as_ref();
-        let output = output.as_ref();
-        let mut original =
+        self.shrink_until(build_app, input.as_ref(), output.as_ref(), || false)
+    }
+
+    /// As `shrink`, with a cooperative budget covering calibration, search and confirmation.
+    /// App code is never preempted. A timeout before calibration completes creates no output.
+    pub fn shrink_with_time_limit(
+        &self,
+        build_app: impl Fn() -> App,
+        input: impl AsRef<Path>,
+        output: impl AsRef<Path>,
+        time_limit: std::time::Duration,
+    ) -> Result<ShrinkOutcome, String> {
+        let start = std::time::Instant::now();
+        self.shrink_until(build_app, input.as_ref(), output.as_ref(), || {
+            start.elapsed() >= time_limit
+        })
+    }
+
+    fn shrink_until(
+        &self,
+        build_app: impl Fn() -> App,
+        input: &Path,
+        output: &Path,
+        expired: impl Fn() -> bool,
+    ) -> Result<ShrinkOutcome, String> {
+        let mut best =
             Counterexample::load(input).map_err(|e| format!("load {}: {e}", input.display()))?;
-        // Saved calibration describes an earlier session, not the app being tested.
-        original.replay_checks = None;
         let run = Self {
-            seed: original.seed,
+            seed: best.seed,
             ..*self
         };
-        match run.reproduce(&build_app, &original)? {
-            Reproduction::DifferentViolation(actual) => {
-                return Ok(ShrinkOutcome::DifferentViolation(actual));
-            }
-            Reproduction::NoViolation { pending } => {
-                return Ok(ShrinkOutcome::NoViolation { pending });
-            }
-            Reproduction::Reproduced => (),
-        }
-        let original_steps = original.trace.len();
-        // Count the baseline replay we just performed. Always confirm a shortened
-        // candidate at least once, even when discovery-time checks are disabled.
+        let original_steps = best.trace.len();
         let attempts = self.replay_checks.max(1);
-        let mut baseline = run.count_replays(&build_app, &original, attempts - 1);
-        baseline.matched += 1;
-        let failure = run.shrink_confirmed(&build_app, original, baseline, attempts);
-        if failure.trace.len() == original_steps {
-            return Ok(ShrinkOutcome::Unchanged(failure));
+        for _ in 0..attempts {
+            match run.replay_until(&build_app, &best.trace, None, &expired)? {
+                None => return Err("shrinking timed out before calibration finished".into()),
+                Some(super::Verdict::Violated(actual))
+                    if actual.same_violation(&best) && actual.trace.len() == original_steps => {}
+                Some(super::Verdict::Violated(actual)) => {
+                    return Ok(ShrinkOutcome::DifferentViolation(actual));
+                }
+                Some(super::Verdict::Passed) => {
+                    return Ok(ShrinkOutcome::NoViolation { pending: vec![] });
+                }
+                Some(super::Verdict::Pending(pending)) => {
+                    return Ok(ShrinkOutcome::NoViolation { pending });
+                }
+            }
         }
-        failure
-            .save(output)
-            .map_err(|e| format!("save {}: {e}", output.display()))?;
-        Ok(ShrinkOutcome::Shortened {
-            original_steps,
-            failure,
-        })
+        let matched = ReplayCounts {
+            matched: attempts,
+            ..Default::default()
+        };
+        best.replay_checks = Some(ReplayChecks {
+            original: matched,
+            shortened: None,
+        });
+        best.save(output)
+            .map_err(|e| format!("publish baseline {}: {e}", output.display()))?;
+
+        'search: loop {
+            'candidate: for deletion in super::deletion_ranges(best.trace.len()) {
+                if expired() {
+                    return Ok(ShrinkOutcome::TimeLimit {
+                        original_steps,
+                        failure: best,
+                    });
+                }
+                let mut candidate = best.trace.clone();
+                candidate.drain(deletion);
+                let Ok(Some(super::Verdict::Violated(mut actual))) =
+                    run.replay_until(&build_app, &candidate, None, &expired)
+                else {
+                    continue;
+                };
+                if !actual.same_violation(&best) {
+                    continue;
+                }
+                for _ in 0..attempts {
+                    if !matches!(run.replay_until(&build_app, &actual.trace, None, &expired), Ok(Some(super::Verdict::Violated(check))) if check.same_violation(&actual) && check.trace.len() == actual.trace.len())
+                    {
+                        continue 'candidate;
+                    }
+                }
+                actual.replay_checks = Some(ReplayChecks {
+                    original: matched,
+                    shortened: Some(matched),
+                });
+                actual
+                    .stage(output)
+                    .and_then(|file| file.persist(output).map_err(Into::into))
+                    .map_err(|e| format!("replace {}: {e}", output.display()))?;
+                best = actual;
+                continue 'search;
+            }
+            return Ok(if expired() {
+                ShrinkOutcome::TimeLimit {
+                    original_steps,
+                    failure: best,
+                }
+            } else if best.trace.len() == original_steps {
+                ShrinkOutcome::Unchanged(best)
+            } else {
+                ShrinkOutcome::Shortened {
+                    original_steps,
+                    failure: best,
+                }
+            });
+        }
     }
 
     pub(super) fn finalize_failure(
@@ -183,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn standalone_shrink_only_publishes_a_confirmed_shorter_trace() {
+    fn standalone_shrink_publishes_baseline_then_confirmed_reductions() {
         let directory = tempfile::tempdir().unwrap();
         let input = directory.path().join("input.ron");
         let output = directory.path().join("short.ron");
@@ -230,12 +309,43 @@ mod tests {
         ));
         assert!(checked.shrink(app, &input, &input).is_err());
         assert_eq!(std::fs::read(input).unwrap(), bytes);
+        let timed = directory.path().join("timed.ron");
+        assert!(
+            checked
+                .shrink_with_time_limit(app, &output, &timed, std::time::Duration::ZERO)
+                .unwrap_err()
+                .contains("before calibration")
+        );
+        assert!(!timed.exists());
+        // Expire during confirmation of the second reduction. The first one
+        // must already be readable on disk while the search is still running.
+        let reduced_builds = Cell::new(0);
+        let build = || {
+            if Counterexample::load(&timed).is_ok_and(|f| f.trace.len() == 4) {
+                reduced_builds.set(reduced_builds.get() + 1);
+            }
+            app()
+        };
+        let outcome = checked
+            .shrink_until(build, &directory.path().join("input.ron"), &timed, || {
+                reduced_builds.get() == 3
+            })
+            .unwrap();
+        assert!(
+            matches!(outcome, ShrinkOutcome::TimeLimit { original_steps: 8, failure } if failure.trace.len() == 4)
+        );
+        let checkpoint = Counterexample::load(&timed).unwrap();
+        assert_eq!(checkpoint.trace.len(), 4);
+        assert!(matches!(
+            checked.reproduce(app, &checkpoint).unwrap(),
+            Reproduction::Reproduced
+        ));
         let third = directory.path().join("third.ron");
         assert!(matches!(
             checked.shrink(app, output, &third).unwrap(),
             ShrinkOutcome::Unchanged(_)
         ));
-        assert!(!third.exists());
+        assert_eq!(Counterexample::load(third).unwrap().trace, saved.trace);
     }
 
     #[test]

@@ -670,16 +670,33 @@ impl CheckedExplorer<'_> {
         trace: &[Action],
         recorder: Option<crate::inspect::Recorder<'_>>,
     ) -> Result<Verdict, String> {
+        Ok(self
+            .replay_until(build_app, trace, recorder, &|| false)?
+            .expect("unlimited replay cannot time out"))
+    }
+
+    fn replay_until(
+        &self,
+        build_app: impl Fn() -> App,
+        trace: &[Action],
+        recorder: Option<crate::inspect::Recorder<'_>>,
+        expired: &impl Fn() -> bool,
+    ) -> Result<Option<Verdict>, String> {
+        if expired() {
+            return Ok(None);
+        }
         let mut trial = self.trial(build_app(), recorder);
-        if let Err(failure) = self.update(&mut trial, Phase::Startup, &[]) {
-            return Ok(Verdict::Violated(failure));
-        }
+        let mut failure = self.update(&mut trial, Phase::Startup, &[]).err();
         for i in 0..trace.len() {
-            if let Some(failure) = self.execute(&mut trial, &trace[..=i])? {
-                return Ok(Verdict::Violated(failure));
+            if expired() {
+                return Ok(None);
             }
+            if failure.is_some() {
+                break;
+            }
+            failure = self.execute(&mut trial, &trace[..=i])?;
         }
-        Ok(self.finish(&trial))
+        Ok((!expired()).then(|| failure.map_or_else(|| self.finish(&trial), Verdict::Violated)))
     }
 
     fn execute(
@@ -758,24 +775,30 @@ impl CheckedExplorer<'_> {
     ) -> Counterexample {
         // A full focus cycle can be redundant even when removing one Tab isn't.
         'shorten: loop {
-            let mut width = failure.trace.len().next_power_of_two();
-            while width > 0 {
-                for start in (0..failure.trace.len()).step_by(width) {
-                    let end = (start + width).min(failure.trace.len());
-                    let mut candidate = failure.trace.clone();
-                    candidate.drain(start..end);
-                    if let Ok(Verdict::Violated(observed)) = self.replay(build_app, &candidate)
-                        && observed.same_violation(&failure)
-                    {
-                        failure = observed;
-                        continue 'shorten;
-                    }
+            for deletion in deletion_ranges(failure.trace.len()) {
+                let mut candidate = failure.trace.clone();
+                candidate.drain(deletion);
+                if let Ok(Verdict::Violated(observed)) = self.replay(build_app, &candidate)
+                    && observed.same_violation(&failure)
+                {
+                    failure = observed;
+                    continue 'shorten;
                 }
-                width /= 2;
             }
             return failure;
         }
     }
+}
+
+fn deletion_ranges(len: usize) -> impl Iterator<Item = std::ops::Range<usize>> {
+    std::iter::successors(Some(len.next_power_of_two()), |width| {
+        (*width > 1).then(|| width / 2)
+    })
+    .flat_map(move |width| {
+        (0..len)
+            .step_by(width)
+            .map(move |start| start..(start + width).min(len))
+    })
 }
 
 fn generated_actions(
