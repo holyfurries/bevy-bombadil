@@ -127,7 +127,7 @@ fn shrink_parallel_selected(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ui"))]
 mod tests {
     use super::*;
     use crate::{Action, Counterexample, Reproduction};

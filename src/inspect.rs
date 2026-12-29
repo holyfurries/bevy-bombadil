@@ -1,16 +1,17 @@
 //! Read-only observations for inspecting a concrete replay, not checking properties.
 
 use crate::{Action, CheckedExplorer, Phase, Verdict};
+use bevy::prelude::{App, World};
+#[cfg(feature = "ui")]
 use bevy::{
     input::{ButtonState, keyboard::KeyboardInput},
     input_focus::{FocusedInput, InputFocus},
     picking::pointer::PointerId,
-    prelude::{
-        App, Entity, EntityEvent, Has, Name, On, PointerClick, Query, ResMut, Resource, Window,
-        World,
-    },
+    prelude::{Entity, EntityEvent, Has, Name, On, PointerClick, Query, ResMut, Resource, Window},
 };
-use std::fmt::{Display, Write};
+use std::fmt::Display;
+#[cfg(feature = "ui")]
+use std::fmt::Write;
 
 /// Changes are compared by displayed value. Supply a small, deterministic projection.
 pub struct Observation<'a> {
@@ -53,6 +54,7 @@ impl CheckedExplorer<'_> {
 
     /// Inspect original focused keyboard event targets and focus after each update.
     /// Does not install focus dispatch: apps that poll key state still work as usual.
+    #[cfg(feature = "ui")]
     pub fn inspect_keys(
         &self,
         build_app: impl Fn() -> App,
@@ -74,6 +76,7 @@ impl CheckedExplorer<'_> {
     /// Inspect mouse `PointerClick` delivery as well as named observations. Capture
     /// the original target at dispatch, before deferred despawns. A click target
     /// is not evidence that the app handled the click.
+    #[cfg(feature = "ui")]
     pub fn inspect_clicks(
         &self,
         build_app: impl Fn() -> App,
@@ -93,9 +96,11 @@ impl CheckedExplorer<'_> {
     }
 }
 
+#[cfg(feature = "ui")]
 #[derive(Resource, Default)]
 struct ClickDeliveries(String);
 
+#[cfg(feature = "ui")]
 fn record_click(
     event: On<PointerClick>,
     targets: Query<(Option<&Name>, Has<Window>)>,
@@ -113,9 +118,11 @@ fn record_click(
     );
 }
 
+#[cfg(feature = "ui")]
 #[derive(Default, Resource)]
 struct KeyDeliveries(String);
 
+#[cfg(feature = "ui")]
 fn record_key(
     event: On<FocusedInput<KeyboardInput>>,
     targets: Query<(Option<&Name>, Has<Window>)>,
@@ -138,6 +145,7 @@ fn record_key(
     );
 }
 
+#[cfg(feature = "ui")]
 fn write_target(line: &mut String, entity: Entity, (name, window): (Option<&Name>, bool)) {
     if let Some(name) = name {
         write!(line, "{:?} ", name.as_str()).expect("writing to String");
@@ -230,6 +238,7 @@ impl<'a> Recorder<'a> {
             Destination::Timeline(timeline) => &mut **timeline,
         };
         state.line(timeline);
+        #[cfg(feature = "ui")]
         if let Some(mut deliveries) = world.get_resource_mut::<ClickDeliveries>() {
             if deliveries.0.is_empty()
                 && phase == Phase::Release
@@ -250,6 +259,7 @@ impl<'a> Recorder<'a> {
             }
             deliveries.0.clear();
         }
+        #[cfg(feature = "ui")]
         if let Some(mut deliveries) = world.get_resource_mut::<KeyDeliveries>() {
             if deliveries.0.is_empty()
                 && matches!(
@@ -286,6 +296,7 @@ mod tests {
     use crate::Explorer;
     use bevy::prelude::*;
 
+    #[cfg(feature = "ui")]
     #[test]
     fn polling_a_key_does_not_require_a_focused_event() {
         use bevy::input::{InputPlugin, keyboard::Key};
@@ -356,6 +367,10 @@ mod tests {
         };
         let report = checked.inspect(build, &[missing], &observations);
         assert_eq!(report.timeline, "Startup | count: 1 | status: running\n");
-        assert!(report.outcome.unwrap_err().contains("missing button"));
+        let err = report.outcome.unwrap_err();
+        #[cfg(feature = "ui")]
+        assert!(err.contains("missing button"));
+        #[cfg(not(feature = "ui"))]
+        assert!(err.contains("requires the `ui` feature"));
     }
 }

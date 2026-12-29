@@ -47,11 +47,11 @@
 //!     |world| world.resource::<Save>().requested,
 //!     |world| world.resource::<Save>().acknowledged,
 //! )];
-//! let verdict = Explorer::new(1).with_steps(29).checking(&properties).run(|| {
+//! let verdict = Explorer::new(1).with_steps(29).checking(&properties).run_with(|| {
 //!     let mut app = App::new();
 //!     app.insert_resource(Save { requested: true, acknowledged: false });
 //!     app
-//! });
+//! }, |_, _| Ok(())).unwrap();
 //! assert!(matches!(verdict, Verdict::Pending(p) if p[0].updates_remaining == Some(1)));
 //! ```
 
@@ -61,23 +61,25 @@ mod extractor;
 pub use extractor::Extractor;
 pub mod inspect;
 pub use inspect::{Inspection, Observation};
+#[cfg(feature = "ui")]
 pub mod invariants;
 pub mod temporal;
 pub mod trace;
 pub use temporal::{Formula, PendingResponse, ResponseWithin, TemporalProperty};
 pub use trace::Reproduction;
 
+#[cfg(feature = "ui")]
+pub use explorer::button_centers;
 pub use explorer::{
     Action, ActionGroups, CheckedExplorer, Counterexample, CustomAction, Explorer, FuzzActions,
     FuzzOptions, FuzzReport, Phase, ReplayChecks, ReplayCounts, ShrinkDecision, ShrinkOutcome,
-    SwarmGroups, Verdict, button_centers, fuzz_parallel, shrink_parallel,
-    shrink_parallel_for_property,
+    SwarmGroups, Verdict, fuzz_parallel, shrink_parallel, shrink_parallel_for_property,
 };
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ui"))]
 mod pointer_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ui"))]
 mod tests {
     use super::*;
     use bevy::{

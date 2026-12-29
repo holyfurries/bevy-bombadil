@@ -14,13 +14,15 @@ use input::Input;
 pub use parallel_shrink::{shrink_parallel, shrink_parallel_for_property};
 
 use crate::temporal::{Monitor, PendingResponse, TemporalProperty};
+use bevy::prelude::*;
+#[cfg(feature = "ui")]
 use bevy::{
     camera::RenderTarget,
     picking::pointer::{PointerId, PointerInput},
-    prelude::*,
+    ui::Pressed,
+    ui_widgets::Button,
     window::PrimaryWindow,
 };
-use bevy::{ui::Pressed, ui_widgets::Button};
 use bevy_input::{ButtonState, keyboard::Key};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -238,6 +240,7 @@ impl Explorer {
         }
     }
 
+    #[cfg(feature = "ui")]
     pub fn run(&self, build_app: impl Fn() -> App) -> Result<(), Counterexample> {
         match self.checking(&[]).run(build_app) {
             Verdict::Violated(failure) => Err(failure),
@@ -411,6 +414,7 @@ impl CheckedExplorer<'_> {
     }
 
     /// Explore ECS interactions, checking the initial update and every following update.
+    #[cfg(feature = "ui")]
     pub fn run(&self, build_app: impl Fn() -> App) -> Verdict {
         let mut trial = self.trial(build_app(), None);
         let mut trace = Vec::new();
@@ -620,24 +624,27 @@ impl CheckedExplorer<'_> {
         position: UVec2,
         trace: &[Action],
     ) -> Result<Option<Counterexample>, String> {
-        if !trial
-            .app
-            .is_plugin_added::<bevy::ui::picking_backend::UiPickingPlugin>()
-            || !trial
+        #[cfg(feature = "ui")]
+        {
+            if !trial
                 .app
-                .world()
-                .contains_resource::<Messages<PointerInput>>()
-        {
-            return Err("pointer driver requires Bevy UI picking".into());
-        }
-        if !trial
-            .app
-            .world_mut()
-            .query::<&PointerId>()
-            .iter(trial.app.world())
-            .any(|id| *id == PointerId::Mouse)
-        {
-            return Err("missing Bevy mouse pointer".into());
+                .is_plugin_added::<bevy::ui::picking_backend::UiPickingPlugin>()
+                || !trial
+                    .app
+                    .world()
+                    .contains_resource::<Messages<PointerInput>>()
+            {
+                return Err("pointer driver requires Bevy UI picking".into());
+            }
+            if !trial
+                .app
+                .world_mut()
+                .query::<&PointerId>()
+                .iter(trial.app.world())
+                .any(|id| *id == PointerId::Mouse)
+            {
+                return Err("missing Bevy mouse pointer".into());
+            }
         }
         self.inputs(
             trial,
@@ -693,6 +700,7 @@ impl CheckedExplorer<'_> {
         Ok(())
     }
 
+    #[cfg(feature = "ui")]
     fn step(
         &self,
         trial: &mut Trial,
@@ -790,15 +798,23 @@ impl CheckedExplorer<'_> {
             }
             Action::Tick => Ok(self.update(trial, Phase::Tick, trace).err()),
             Action::ClickButton { label, .. } => {
-                let buttons = visible_buttons(trial.app.world_mut());
-                let mut matches = buttons.iter().filter(|b| &b.1 == label);
-                let first = matches
-                    .next()
-                    .ok_or_else(|| format!("step {}: missing button {label:?}", trace.len()))?;
-                if matches.next().is_some() {
-                    return Err(format!("step {}: ambiguous button {label:?}", trace.len()));
+                #[cfg(feature = "ui")]
+                {
+                    let buttons = visible_buttons(trial.app.world_mut());
+                    let mut matches = buttons.iter().filter(|b| &b.1 == label);
+                    let first = matches
+                        .next()
+                        .ok_or_else(|| format!("step {}: missing button {label:?}", trace.len()))?;
+                    if matches.next().is_some() {
+                        return Err(format!("step {}: ambiguous button {label:?}", trace.len()));
+                    }
+                    Ok(self.step(trial, Some(first.0), trace).err())
                 }
-                Ok(self.step(trial, Some(first.0), trace).err())
+                #[cfg(not(feature = "ui"))]
+                Err(format!(
+                    "step {}: ClickButton({label:?}) requires the `ui` feature",
+                    trace.len()
+                ))
             }
         }
     }
@@ -868,6 +884,7 @@ fn generated_actions(
 /// Offer integer logical-pixel centers of laid-out buttons on the primary window.
 /// Overlays may intercept these probes: only Bevy picking determines the recipient.
 /// Stable coordinate order keeps selection independent of ECS query order.
+#[cfg(feature = "ui")]
 pub fn button_centers(world: &mut World, positions: &mut Vec<UVec2>) -> Result<(), String> {
     let window = world
         .query_filtered::<Entity, (With<Window>, With<PrimaryWindow>)>()
@@ -921,6 +938,7 @@ pub fn button_centers(world: &mut World, positions: &mut Vec<UVec2>) -> Result<(
     Ok(())
 }
 
+#[cfg(feature = "ui")]
 fn visible_buttons(world: &mut World) -> Vec<(Entity, String)> {
     let mut out = Vec::new();
     let entities: Vec<Entity> = world
@@ -937,6 +955,7 @@ fn visible_buttons(world: &mut World) -> Vec<(Entity, String)> {
     out
 }
 
+#[cfg(feature = "ui")]
 fn is_hidden(world: &World, mut entity: Entity) -> bool {
     loop {
         if matches!(world.get::<Visibility>(entity), Some(Visibility::Hidden)) {
@@ -953,6 +972,7 @@ fn is_hidden(world: &World, mut entity: Entity) -> bool {
     }
 }
 
+#[cfg(feature = "ui")]
 fn button_label(world: &World, root: Entity) -> String {
     if let Some(name) = world.get::<Name>(root) {
         return name.as_str().to_owned();

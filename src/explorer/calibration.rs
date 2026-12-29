@@ -386,7 +386,7 @@ pub(super) fn promote(
     Ok(true)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ui"))]
 mod tests {
     use super::*;
     use crate::{Action, Explorer, Phase};

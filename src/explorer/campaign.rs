@@ -106,7 +106,7 @@ impl CheckedExplorer<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ui"))]
 mod tests {
     use super::*;
     use crate::{Counterexample, Explorer, Reproduction, ResponseWithin};

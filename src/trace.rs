@@ -139,7 +139,10 @@ mod tests {
             .checking(&[])
             .reproduce(App::new, &expected)
             .unwrap_err();
+        #[cfg(feature = "ui")]
         assert!(error.contains("missing button"));
+        #[cfg(not(feature = "ui"))]
+        assert!(error.contains("requires the `ui` feature"));
         let explorer = explorer.with_invariant("other", |_| Err("new failure".into()));
         assert!(
             matches!(explorer.checking(&[]).reproduce(App::new, &expected).unwrap(), Reproduction::DifferentViolation(actual) if actual.invariant == "other")

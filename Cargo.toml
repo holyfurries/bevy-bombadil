@@ -6,11 +6,15 @@ authors = ["Holy Furries Studio"]
 description = "Bombadil-inspired property-based UI explorer and invariant checker for Bevy."
 license = "MIT OR Apache-2.0"
 
+[features]
+default = ["ui"]
+ui = ["bevy/ui"]
+
 [dependencies]
 bombadil-trace = { git = "https://github.com/antithesishq/bombadil", rev = "982d99a651d3f5680aa8fa7f08476ebe7e8e5b17" }
 serde_json = "1"
-bevy_input = { version = "0.20.1", default-features = false, features = ["serialize"] }
+bevy_input = { version = "0.20.1", default-features = false, features = ["keyboard", "mouse", "serialize"] }
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
-bevy = { version = "0.20.1", default-features = false, features = ["ui"] }
+bevy = { version = "0.20.1", default-features = false, features = ["std", "bevy_window"] }
